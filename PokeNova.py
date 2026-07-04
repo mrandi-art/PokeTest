@@ -6571,39 +6571,63 @@ async def _hunt_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     pokemon_name = "Unknown"
     level = 1
     
-    # Fetch from PokeAPI — up to 3 attempts
-    data = None
-    for attempt in range(3):
-        try:
-            async with aiohttp.ClientSession() as session:
-                api_url = f"https://pokeapi.co/api/v2/pokemon/{pokemon_id}"
-                async with session.get(api_url, timeout=aiohttp.ClientTimeout(total=20)) as response:
-                    if response.status == 200:
-                        data = await response.json()
-                        raw_name = data["name"]
-                        pokemon_name = raw_name.replace("-", " ").title()
-                        poke_numeric_id = data["id"]
+    # ── Local Pokémon data (fast, no API needed) ────────────────────────────
+    _LOCAL_DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pokemon_data.json")
+    _SPRITES_DIR     = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pokemon_sprites")
 
-                        if is_shiny:
-                            sprite_url = shiny_sprite_url(poke_numeric_id)
-                        else:
-                            sprite_url = (
-                                data["sprites"]["other"]["official-artwork"]["front_default"]
-                                or f"https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/{poke_numeric_id}.png"
-                            )
-                        species_url = data["species"]["url"]
+    _local = {}
+    if os.path.exists(_LOCAL_DATA_FILE):
+        import json as _json
+        with open(_LOCAL_DATA_FILE) as _f:
+            _local = {int(k): v for k, v in _json.load(_f).items()}
 
-                        if rarity == "common":
-                            stage = await get_evolution_stage(session, species_url, raw_name)
-                        else:
-                            stage = rarity
+    try:
+        _pid_int = int(pokemon_id)
+    except (ValueError, TypeError):
+        _pid_int = None
 
-                        level = calculate_level(stage, rarity)
-                        break  # success
-        except Exception as e:
-            logger.error(f"PokeAPI fetch attempt {attempt+1} failed during hunt: {e}")
-            if attempt < 2:
-                await asyncio.sleep(1)
+    if _pid_int and _pid_int in _local:
+        entry = _local[_pid_int]
+        pokemon_name = entry["name"]
+        local_img    = os.path.join(_SPRITES_DIR, f"{_pid_int}{'_shiny' if is_shiny else ''}.png")
+        if os.path.exists(local_img):
+            sprite_url = local_img
+        else:
+            sprite_url = entry["shiny"] if is_shiny else entry["artwork"]
+        level = calculate_level("common" if rarity == "common" else rarity, rarity)
+    else:
+        # Fetch from PokeAPI — up to 3 attempts
+        for attempt in range(3):
+            try:
+                async with aiohttp.ClientSession() as session:
+                    api_url = f"https://pokeapi.co/api/v2/pokemon/{pokemon_id}"
+                    async with session.get(api_url, timeout=aiohttp.ClientTimeout(total=20)) as response:
+                        if response.status == 200:
+                            data = await response.json()
+                            raw_name = data["name"]
+                            pokemon_name = raw_name.replace("-", " ").title()
+                            poke_numeric_id = data["id"]
+
+                            if is_shiny:
+                                sprite_url = shiny_sprite_url(poke_numeric_id)
+                            else:
+                                sprite_url = (
+                                    data["sprites"]["other"]["official-artwork"]["front_default"]
+                                    or f"https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/{poke_numeric_id}.png"
+                                )
+                            species_url = data["species"]["url"]
+
+                            if rarity == "common":
+                                stage = await get_evolution_stage(session, species_url, raw_name)
+                            else:
+                                stage = rarity
+
+                            level = calculate_level(stage, rarity)
+                            break
+            except Exception as e:
+                logger.error(f"PokeAPI fetch attempt {attempt+1} failed during hunt: {e}")
+                if attempt < 2:
+                    await asyncio.sleep(1)
 
     if sprite_url:
         caught_indicator = " ☆" if has_caught_species(user.id, pokemon_name) else ""
