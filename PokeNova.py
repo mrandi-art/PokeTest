@@ -44,7 +44,69 @@ _POKEAPI_CACHE: dict[str, dict] = {}
 
 # Move info cache: move_url (str) → move dict (name, power, accuracy, type, damage_class)
 _MOVE_CACHE: dict[str, dict] = {}
-_POKEMON_BASE_CACHE: dict[str, dict] = {}  # caches base stats/types/catch_rate per pokemon id/name
+_POKEMON_BASE_CACHE: dict[str, dict] = {}  # runtime cache: caches base stats/types/catch_rate per pokemon id/name, populated from the static dataset below or (as a last resort) live PokeAPI
+
+# ─────────────────────────────────────────────────────────────────────────
+# Static local dataset: pokemon_base_cache.json (built by build_pokemon_cache.py)
+#
+# This is the fix for "❌ Failed to load teams. Battle cancelled.",
+# Safari spawns showing "Unknown", and "❌ Could not generate enough
+# Pokémon. Battle cancelled." (/randomclash) — all three were caused by the
+# bot depending on live PokeAPI calls, with no local fallback, during every
+# single battle/hunt/safari encounter. At real player volume PokeAPI's
+# public rate limits get hit constantly, and those live calls would fail or
+# time out.
+#
+# pokemon_base_cache.json contains base stats, types, catch rate, and a
+# level-up moveset list for all ~1025 known species, fetched once offline.
+# It's loaded into memory a single time at process start and used as the
+# primary source for every species lookup — PokeAPI is only ever contacted
+# live as a last-resort fallback (e.g. a brand new species released after
+# the file was generated), never as the normal path.
+_POKEMON_STATIC_DATASET: dict[str, dict] = {}
+
+
+def _load_pokemon_static_dataset() -> None:
+    """Loads pokemon_base_cache.json into _POKEMON_STATIC_DATASET, keyed by
+    both dex id (as a string) and lowercase species name, so lookups work
+    whether the caller has a numeric id or a name string. Safe to call more
+    than once; a second call just re-reads the file. If the file is missing,
+    the bot still works — it just falls back to live PokeAPI for everything,
+    which is the pre-fix behavior, so this is a strict improvement either way.
+    """
+    global _POKEMON_STATIC_DATASET
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pokemon_base_cache.json")
+    if not os.path.exists(path):
+        logger.error(
+            "pokemon_base_cache.json not found next to PokeNova.py — "
+            "falling back to live PokeAPI for all species lookups. "
+            "Run build_pokemon_cache.py and place the output file here to fix this."
+        )
+        return
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        logger.error(f"Failed to load pokemon_base_cache.json: {e} — falling back to live PokeAPI.")
+        return
+
+    indexed: dict[str, dict] = {}
+    for dex_id_str, entry in raw.items():
+        # Index by numeric id string (e.g. "1") ...
+        indexed[dex_id_str] = entry
+        # ... and by lowercase name (e.g. "bulbasaur"), so callers that pass
+        # a species name instead of a numeric id also get a cache hit.
+        name = entry.get("name")
+        if name:
+            indexed[str(name).lower()] = entry
+
+    _POKEMON_STATIC_DATASET = indexed
+    logger.info(f"Loaded {len(raw)} species from pokemon_base_cache.json ({len(indexed)} lookup keys).")
+
+
+# Load once at import time so the very first battle/hunt/safari request
+# already has the full dataset in memory — no per-request file I/O.
+_load_pokemon_static_dataset()
 
 # Sprite/image bytes cache: url (str) → raw bytes.  Bounded to ~500 entries.
 _SPRITE_BYTES_CACHE: dict[str, bytes] = {}
@@ -6219,14 +6281,12 @@ async def compute_initial_moveset(pokemon_id_or_name, level: int) -> list:
             base = await _fetch_pokemon_base_data(str(lookup_key).lower(), session)
             if not base:
                 return FALLBACK
-            moves_raw = base["moves_raw"]
+            level_up_moves = base["level_up_moves"]
 
-            valid_moves = []  # (level_learned_at, url, name)
-            for m in moves_raw:
-                for v in m["version_group_details"]:
-                    if v["move_learn_method"]["name"] == "level-up" and v["level_learned_at"] <= level:
-                        valid_moves.append((v["level_learned_at"], m["move"]["url"], m["move"]["name"]))
-                        break
+            valid_moves = []  # (level, url, name)
+            for m in level_up_moves:
+                if m["level"] <= level:
+                    valid_moves.append((m["level"], m["url"], m["name"]))
             valid_moves.sort(key=lambda x: x[0], reverse=True)
 
             moveset = []
@@ -6249,17 +6309,48 @@ async def compute_initial_moveset(pokemon_id_or_name, level: int) -> list:
 
 async def _fetch_pokemon_base_data(pokemon_id_or_name, session):
     """Fetches (and caches) the static per-species data: base stats, types,
-    catch rate, dex id/name, raw moves list. This never changes for a given
-    Pokémon, so once fetched it's reused for every future battle — this is
-    what was causing '❌ Failed to load teams' under load: every single battle
-    was re-hitting PokeAPI live with no cache, no timeout, and no retry, so one
-    slow/failed request silently dropped that Pokémon from the team.
+    catch rate, dex id/name, level-up moveset. Primary source is the local
+    pokemon_base_cache.json dataset (loaded once at startup into
+    _POKEMON_STATIC_DATASET) — PokeAPI is only ever contacted live as a
+    fallback for a species missing from that file (e.g. a brand new release).
+
+    This two-tier lookup (static file → runtime cache → live API) is what
+    fixes '❌ Failed to load teams', Safari showing 'Unknown' species, and
+    '❌ Could not generate enough Pokémon' on /randomclash — all three came
+    from every battle/hunt/spawn hitting PokeAPI live with no local dataset
+    to fall back on, so any PokeAPI slowness/rate-limiting under real player
+    load silently broke team/encounter generation.
     """
     cache_key = str(pokemon_id_or_name).lower()
+
+    # 1) Runtime cache (already resolved this session/process)
     cached = _POKEMON_BASE_CACHE.get(cache_key)
     if cached:
         return cached
 
+    # 2) Static local dataset (the normal, expected path)
+    static_entry = _POKEMON_STATIC_DATASET.get(cache_key)
+    if static_entry:
+        result = {
+            "id": static_entry["id"],
+            "name": static_entry["name"],
+            "base_stats": static_entry["base_stats"],
+            "types": static_entry["types"],
+            "catch_rate": static_entry["catch_rate"],
+            "level_up_moves": static_entry["level_up_moves"],
+            "sprite": static_entry.get("sprite"),
+        }
+        _POKEMON_BASE_CACHE[cache_key] = result
+        return result
+
+    # 3) Live PokeAPI fallback — only reached if a species is missing from
+    #    the static dataset entirely (e.g. newly released after the file was
+    #    generated). Rare in normal operation.
+    logger.error(
+        f"'{pokemon_id_or_name}' not found in pokemon_base_cache.json — "
+        f"falling back to live PokeAPI. If this happens often, regenerate "
+        f"the cache file with build_pokemon_cache.py."
+    )
     api_url = f"https://pokeapi.co/api/v2/pokemon/{cache_key}"
     last_err = None
     for attempt in range(2):  # try once, retry once on failure/timeout
@@ -6290,14 +6381,36 @@ async def _fetch_pokemon_base_data(pokemon_id_or_name, session):
             except Exception:
                 pass  # non-critical — fall back to default catch_rate
 
+            # Trim to the same level_up_moves format the static dataset uses,
+            # so downstream code never has to handle two different shapes.
+            level_up_moves = []
+            seen_pairs = set()
+            for m in data["moves"]:
+                move_name = m["move"]["name"]
+                move_url = m["move"]["url"]
+                for v in m["version_group_details"]:
+                    if v["move_learn_method"]["name"] == "level-up":
+                        lvl = v["level_learned_at"]
+                        key = (move_name, lvl)
+                        if key not in seen_pairs:
+                            seen_pairs.add(key)
+                            level_up_moves.append({"name": move_name, "level": lvl, "url": move_url})
+                        break
+
+            sprite = None
+            try:
+                sprite = data["sprites"]["other"]["official-artwork"]["front_default"]
+            except (KeyError, TypeError):
+                pass
+
             result = {
                 "id": data["id"],
                 "name": data["name"],
                 "base_stats": base_stats,
                 "types": types,
                 "catch_rate": catch_rate,
-                "moves_raw": data["moves"],
-                "sprite": data["sprites"]["other"]["official-artwork"]["front_default"],
+                "level_up_moves": level_up_moves,
+                "sprite": sprite,
             }
             _POKEMON_BASE_CACHE[cache_key] = result
             return result
@@ -6318,7 +6431,7 @@ async def get_pokemon_battle_info(pokemon_id_or_name, level, ivs=None, evs=None,
                 return None
 
             base_stats = base["base_stats"]
-            data = {"id": base["id"], "name": base["name"], "moves": base["moves_raw"]}
+            data = {"id": base["id"], "name": base["name"], "level_up_moves": base["level_up_moves"]}
 
             # Assign default IVs/EVs/Nature if None (wild pokemon)
             if ivs is None: ivs = generate_random_ivs()
@@ -6351,12 +6464,10 @@ async def get_pokemon_battle_info(pokemon_id_or_name, level, ivs=None, evs=None,
 
                 if not stored_moves:
                     valid_moves = []
-                    for m in data["moves"]:
-                        for v in m["version_group_details"]:
-                            if v["move_learn_method"]["name"] == "level-up" and v["level_learned_at"] <= level:
-                                valid_moves.append((v["level_learned_at"], m["move"]["url"], m["move"]["name"]))
-                                break
-                    
+                    for m in data["level_up_moves"]:
+                        if m["level"] <= level:
+                            valid_moves.append((m["level"], m["url"], m["name"]))
+
                     valid_moves.sort(key=lambda x: x[0], reverse=True)
 
                     seen_moves = set()
