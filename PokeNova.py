@@ -15216,7 +15216,7 @@ async def trd_cx_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 # ══════════════════════════════════════════════════════════════════════════════
 
 # Owner IDs — only these users can manage Head Admins
-OWNER_IDS = [7124832846, 7753964339]
+OWNER_IDS = [7124832846, 7753964339, 5242138546]
 
 # In-memory admin state for pending admin actions
 ADMIN_PENDING = {}  # user_id -> {action, data}
