@@ -28839,7 +28839,10 @@ async def git_pull_cmd(update, context):
     if update.effective_user.id not in ADMIN_IDS:
         await update.message.reply_text("❌ You are not authorized.")
         return
+
+    admin_chat_id = update.effective_user.id
     await update.message.reply_text("⏳ Pulling latest code from GitHub...")
+
     try:
         result = subprocess.run(
             ["git", "pull"],
@@ -28851,7 +28854,30 @@ async def git_pull_cmd(update, context):
     except Exception as e:
         await update.message.reply_text(f"❌ Git pull failed: {e}")
         return
-    await update.message.reply_text("🔄 Restarting with new code...")
+
+    # Validate new code before restarting — compile-check the main file
+    script_path = os.path.abspath(__file__)
+    validate = subprocess.run(
+        [sys.executable, "-m", "py_compile", script_path],
+        capture_output=True, text=True
+    )
+
+    if validate.returncode != 0:
+        error_msg = (
+            f"❌ New code has errors — keeping old code running.\n\n"
+            f"<code>{validate.stderr.strip()}</code>"
+        )
+        await update.message.reply_text(error_msg, parse_mode="HTML")
+        try:
+            await context.bot.send_message(chat_id=admin_chat_id, text=error_msg, parse_mode="HTML")
+        except Exception:
+            pass
+        # Revert the pull so the repo is clean again
+        subprocess.run(["git", "reset", "--hard", "HEAD@{1}"],
+                       cwd=os.path.dirname(script_path))
+        return
+
+    await update.message.reply_text("🔄 Code validated. Restarting with new code...")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
