@@ -8,6 +8,9 @@ import math
 import json
 import difflib
 import time
+import os
+import sys
+import subprocess
 import uuid
 import hashlib
 from datetime import datetime, timezone, timedelta
@@ -106,7 +109,7 @@ async def _cached_sprite_bytes(url: str) -> bytes | None:
 BOT_TOKEN = "8890280942:AAHyVfS78Sz12mYLW5-0jPNnUPiiYg37cU4"
 
 # Admin IDs
-ADMIN_IDS = [7124832846, 7753964339, 1299932165]
+ADMIN_IDS = [7124832846, 7753964339, 1299932165, 5242138546]
 
 # Define ConversationHandler states
 ASK_NAME, CHOOSE_STARTER = range(2)
@@ -28831,6 +28834,28 @@ def main() -> None:
 
     # ── Anti-Bot CAPTCHA / Police Verification System ───────────────────────
     register_captcha_handlers(application)
+
+async def git_pull_cmd(update, context):
+    if update.effective_user.id not in ADMIN_IDS:
+        await update.message.reply_text("❌ You are not authorized.")
+        return
+    await update.message.reply_text("⏳ Pulling latest code from GitHub...")
+    try:
+        result = subprocess.run(
+            ["git", "pull"],
+            capture_output=True, text=True,
+            cwd=os.path.dirname(os.path.abspath(__file__))
+        )
+        output = (result.stdout + result.stderr).strip() or "No output."
+        await update.message.reply_text(f"✅ Git pull done:\n\n<code>{output}</code>", parse_mode="HTML")
+    except Exception as e:
+        await update.message.reply_text(f"❌ Git pull failed: {e}")
+        return
+    await update.message.reply_text("🔄 Restarting with new code...")
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+
+
+    application.add_handler(CommandHandler("git_pull", git_pull_cmd))
 
     logger.info("Bot is starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
