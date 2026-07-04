@@ -6216,14 +6216,13 @@ async def compute_initial_moveset(pokemon_id_or_name, level: int) -> list:
         if not lookup_key:
             return FALLBACK
         async with aiohttp.ClientSession() as session:
-            api_url = f"https://pokeapi.co/api/v2/pokemon/{str(lookup_key).lower()}"
-            async with session.get(api_url) as resp:
-                if resp.status != 200:
-                    return FALLBACK
-                data = await resp.json()
+            base = await _fetch_pokemon_base_data(str(lookup_key).lower(), session)
+            if not base:
+                return FALLBACK
+            moves_raw = base["moves_raw"]
 
             valid_moves = []  # (level_learned_at, url, name)
-            for m in data["moves"]:
+            for m in moves_raw:
                 for v in m["version_group_details"]:
                     if v["move_learn_method"]["name"] == "level-up" and v["level_learned_at"] <= level:
                         valid_moves.append((v["level_learned_at"], m["move"]["url"], m["move"]["name"]))
@@ -13974,16 +13973,14 @@ async def _safari_hunt_encounter(user_id: int, region: str,
 
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.get(f"https://pokeapi.co/api/v2/pokemon/{pkmn_id}") as resp:
-                if resp.status == 200:
-                    data         = await resp.json()
-                    raw_name     = data["name"]
-                    pokemon_name = raw_name.capitalize()
-                    poke_numeric_id = data["id"]
-                    if is_shiny:
-                        sprite_url = shiny_sprite_url(poke_numeric_id)
-                    else:
-                        sprite_url = data["sprites"]["other"]["official-artwork"]["front_default"]
+            base = await _fetch_pokemon_base_data(pkmn_id, session)
+            if base:
+                pokemon_name = base["name"].capitalize()
+                poke_numeric_id = base["id"]
+                if is_shiny:
+                    sprite_url = shiny_sprite_url(poke_numeric_id)
+                else:
+                    sprite_url = base["sprite"]
     except Exception as e:
         logger.error(f"Safari PokeAPI fetch failed: {e}")
 
