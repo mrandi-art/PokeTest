@@ -1,6 +1,51 @@
 import logging
 import re
 import sqlite3
+
+# ─────────────────────────────────────────────────────────────────────────
+# Global SQLite tuning: every single sqlite3.connect(...) call in this file
+# (there are ~190 of them, each opening "trainers.db" fresh) was running on
+# SQLite's slow defaults — no WAL mode, no busy_timeout. That means:
+#   • The default rollback journal locks the ENTIRE database file during
+#     writes, so one player's /hunt write could block another player's
+#     read/write elsewhere in the file at the same time.
+#   • With no busy_timeout, a connection that hits a locked database fails
+#     immediately with "database is locked" instead of waiting briefly and
+#     retrying — under real concurrent load this shows up as slow/failed
+#     commands across the whole bot, not just one feature.
+#
+# Rather than editing every one of those ~190 call sites (high risk of
+# missing one or introducing a typo), we wrap sqlite3.connect itself once,
+# here, right after import — every existing call site automatically gets
+# these settings applied with zero code changes anywhere else in the file.
+#
+# WAL (Write-Ahead Logging) mode lets reads happen concurrently with writes
+# instead of blocking on a single file lock — the single biggest concurrency
+# win available for a SQLite-backed bot like this. It's a persistent,
+# on-disk setting (stored in the database file itself), so it only needs to
+# be set once; the PRAGMA is idempotent and cheap to reissue on every
+# connect regardless.
+#
+# busy_timeout (5000ms) makes a connection that hits a momentary lock wait
+# and retry for up to 5 seconds instead of throwing "database is locked"
+# immediately — smooths over brief write contention under load.
+_original_sqlite3_connect = sqlite3.connect
+
+
+def _tuned_sqlite3_connect(*args, **kwargs):
+    conn = _original_sqlite3_connect(*args, **kwargs)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+    except sqlite3.Error:
+        # If a given connection can't apply these (e.g. an unusual :memory:
+        # or read-only path), fall back to the connection as-is rather than
+        # crashing the whole bot over a tuning pragma.
+        pass
+    return conn
+
+
+sqlite3.connect = _tuned_sqlite3_connect
 import asyncio
 import aiohttp
 import random
