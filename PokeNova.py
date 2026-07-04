@@ -6575,7 +6575,7 @@ async def _hunt_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     try:
         async with aiohttp.ClientSession() as session:
             api_url = f"https://pokeapi.co/api/v2/pokemon/{pokemon_id}"
-            async with session.get(api_url) as response:
+            async with session.get(api_url, timeout=aiohttp.ClientTimeout(total=15)) as response:
                 if response.status == 200:
                     data = await response.json()
                     raw_name = data["name"]
@@ -6586,7 +6586,11 @@ async def _hunt_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                     if is_shiny:
                         sprite_url = shiny_sprite_url(poke_numeric_id)
                     else:
-                        sprite_url = data["sprites"]["other"]["official-artwork"]["front_default"]
+                        sprite_url = (
+                            data["sprites"]["other"]["official-artwork"]["front_default"]
+                            or data["sprites"].get("front_default")
+                            or f"https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/{poke_numeric_id}.png"
+                        )
                     species_url = data["species"]["url"]
                     
                     # Determine evolution stage dynamically via API
@@ -6599,6 +6603,9 @@ async def _hunt_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     except Exception as e:
         logger.error(f"PokeAPI fetch failed during hunt: {e}")
         level = random.randint(1, 100) # Fallback if API fails
+        # Use a fallback sprite from GitHub sprites repo directly
+        sprite_url = f"https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/{pokemon_id}.png"
+        pokemon_name = str(pokemon_id).capitalize()
 
     if sprite_url:
         caught_indicator = " ☆" if has_caught_species(user.id, pokemon_name) else ""
