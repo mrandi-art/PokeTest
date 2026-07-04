@@ -44,6 +44,7 @@ _POKEAPI_CACHE: dict[str, dict] = {}
 
 # Move info cache: move_url (str) → move dict (name, power, accuracy, type, damage_class)
 _MOVE_CACHE: dict[str, dict] = {}
+_POKEMON_BASE_CACHE: dict[str, dict] = {}  # caches base stats/types/catch_rate per pokemon id/name
 
 # Sprite/image bytes cache: url (str) → raw bytes.  Bounded to ~500 entries.
 _SPRITE_BYTES_CACHE: dict[str, bytes] = {}
@@ -6247,46 +6248,96 @@ async def compute_initial_moveset(pokemon_id_or_name, level: int) -> list:
         return FALLBACK
 
 
+async def _fetch_pokemon_base_data(pokemon_id_or_name, session):
+    """Fetches (and caches) the static per-species data: base stats, types,
+    catch rate, dex id/name, raw moves list. This never changes for a given
+    Pokémon, so once fetched it's reused for every future battle — this is
+    what was causing '❌ Failed to load teams' under load: every single battle
+    was re-hitting PokeAPI live with no cache, no timeout, and no retry, so one
+    slow/failed request silently dropped that Pokémon from the team.
+    """
+    cache_key = str(pokemon_id_or_name).lower()
+    cached = _POKEMON_BASE_CACHE.get(cache_key)
+    if cached:
+        return cached
+
+    api_url = f"https://pokeapi.co/api/v2/pokemon/{cache_key}"
+    last_err = None
+    for attempt in range(2):  # try once, retry once on failure/timeout
+        try:
+            timeout = aiohttp.ClientTimeout(total=8)
+            async with session.get(api_url, timeout=timeout) as resp:
+                if resp.status != 200:
+                    last_err = f"status {resp.status}"
+                    continue
+                data = await resp.json()
+
+            base_stats = {"hp": 50, "attack": 50, "defense": 50, "special-attack": 50, "special-defense": 50, "speed": 50}
+            for stat in data["stats"]:
+                stat_name = stat["stat"]["name"]
+                if stat_name in base_stats:
+                    base_stats[stat_name] = stat["base_stat"]
+
+            types = [t["type"]["name"] for t in data["types"]]
+
+            catch_rate = 45
+            species_url = data["species"]["url"]
+            try:
+                timeout2 = aiohttp.ClientTimeout(total=8)
+                async with session.get(species_url, timeout=timeout2) as s_resp:
+                    if s_resp.status == 200:
+                        s_data = await s_resp.json()
+                        catch_rate = s_data.get("capture_rate", 45)
+            except Exception:
+                pass  # non-critical — fall back to default catch_rate
+
+            result = {
+                "id": data["id"],
+                "name": data["name"],
+                "base_stats": base_stats,
+                "types": types,
+                "catch_rate": catch_rate,
+                "moves_raw": data["moves"],
+                "sprite": data["sprites"]["other"]["official-artwork"]["front_default"],
+            }
+            _POKEMON_BASE_CACHE[cache_key] = result
+            return result
+        except Exception as e:
+            last_err = str(e)
+            continue
+
+    logger.error(f"get_pokemon_battle_info: failed to fetch base data for '{pokemon_id_or_name}' after retries: {last_err}")
+    return None
+
+
 async def get_pokemon_battle_info(pokemon_id_or_name, level, ivs=None, evs=None, nature=None, stored_moves=None):
     """Dynamically fetches base stats and applies proper stat formulas."""
     try:
         async with aiohttp.ClientSession() as session:
-            api_url = f"https://pokeapi.co/api/v2/pokemon/{str(pokemon_id_or_name).lower()}"
-            async with session.get(api_url) as resp:
-                if resp.status != 200: return None
-                data = await resp.json()
+            base = await _fetch_pokemon_base_data(pokemon_id_or_name, session)
+            if not base:
+                return None
 
-                # PokeAPI base stats extraction
-                base_stats = {"hp": 50, "attack": 50, "defense": 50, "special-attack": 50, "special-defense": 50, "speed": 50}
-                for stat in data["stats"]:
-                    stat_name = stat["stat"]["name"]
-                    if stat_name in base_stats:
-                        base_stats[stat_name] = stat["base_stat"]
-                
-                # Assign default IVs/EVs/Nature if None (wild pokemon)
-                if ivs is None: ivs = generate_random_ivs()
-                if evs is None: evs = {"hp": 0, "attack": 0, "defense": 0, "special-attack": 0, "special-defense": 0, "speed": 0}
-                if nature is None: nature = random.choice(list(NATURES.keys()))
+            base_stats = base["base_stats"]
+            data = {"id": base["id"], "name": base["name"], "moves": base["moves_raw"]}
 
-                # Official Stat Formulas
-                max_hp = math.floor(((2 * base_stats["hp"] + ivs["hp"] + evs["hp"]/4 + 100) * level) / 100) + 10
-                attack = math.floor((((2 * base_stats["attack"] + ivs["attack"] + evs["attack"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "attack"))
-                defense = math.floor((((2 * base_stats["defense"] + ivs["defense"] + evs["defense"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "defense"))
-                sp_atk = math.floor((((2 * base_stats["special-attack"] + ivs["special-attack"] + evs["special-attack"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "special-attack"))
-                sp_def = math.floor((((2 * base_stats["special-defense"] + ivs["special-defense"] + evs["special-defense"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "special-defense"))
-                speed = math.floor((((2 * base_stats["speed"] + ivs["speed"] + evs["speed"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "speed"))
+            # Assign default IVs/EVs/Nature if None (wild pokemon)
+            if ivs is None: ivs = generate_random_ivs()
+            if evs is None: evs = {"hp": 0, "attack": 0, "defense": 0, "special-attack": 0, "special-defense": 0, "speed": 0}
+            if nature is None: nature = random.choice(list(NATURES.keys()))
 
-                # Extract types
-                types = [t["type"]["name"] for t in data["types"]]
+            # Official Stat Formulas
+            max_hp = math.floor(((2 * base_stats["hp"] + ivs["hp"] + evs["hp"]/4 + 100) * level) / 100) + 10
+            attack = math.floor((((2 * base_stats["attack"] + ivs["attack"] + evs["attack"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "attack"))
+            defense = math.floor((((2 * base_stats["defense"] + ivs["defense"] + evs["defense"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "defense"))
+            sp_atk = math.floor((((2 * base_stats["special-attack"] + ivs["special-attack"] + evs["special-attack"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "special-attack"))
+            sp_def = math.floor((((2 * base_stats["special-defense"] + ivs["special-defense"] + evs["special-defense"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "special-defense"))
+            speed = math.floor((((2 * base_stats["speed"] + ivs["speed"] + evs["speed"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "speed"))
 
-                # Fetch Catch Rate
-                catch_rate = 45
-                species_url = data["species"]["url"]
-                async with session.get(species_url) as s_resp:
-                    if s_resp.status == 200:
-                        s_data = await s_resp.json()
-                        catch_rate = s_data.get("capture_rate", 45)
+            types = base["types"]
+            catch_rate = base["catch_rate"]
 
+            if True:
                 # Extract Level-up Moves
                 moves_data = []
                 if stored_moves:
@@ -6339,7 +6390,7 @@ async def get_pokemon_battle_info(pokemon_id_or_name, level, ivs=None, evs=None,
                     "types": types,
                     "moves": moves_data,
                     "catch_rate": catch_rate,
-                    "sprite": data["sprites"]["other"]["official-artwork"]["front_default"]
+                    "sprite": base["sprite"]
                 }
     except Exception as e:
         logger.error(f"Error fetching battle info: {e}")
@@ -21395,6 +21446,7 @@ async def _nc_load_team(player_id: int, db_ids: list) -> list:
         row = cur.fetchone()
         conn.close()
         if not row:
+            logger.error(f"_nc_load_team: no user_pokemon row for db_id={db_id} player_id={player_id}")
             continue
         poke_api_id = row[0]
         info = await get_pokemon_battle_info(
@@ -21404,6 +21456,8 @@ async def _nc_load_team(player_id: int, db_ids: list) -> list:
             nature=row[3],
             stored_moves=json.loads(row[16]) if row[16] else None
         )
+        if not info:
+            logger.error(f"_nc_load_team: get_pokemon_battle_info returned None for db_id={db_id} poke_api_id={poke_api_id} player_id={player_id}")
         if info:
             _team_is_shiny = bool(row[17])
             # ── Artwork URL: always use the shiny artwork when the Pokémon is
