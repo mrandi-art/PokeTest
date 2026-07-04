@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+trainers.db
+*.db
+pokemon_sprites/
