@@ -68,15 +68,20 @@ async def _cached_pokeapi_get(url: str) -> dict | None:
     """Fetch a PokéAPI URL, caching the result permanently after first fetch."""
     if url in _POKEAPI_CACHE:
         return _POKEAPI_CACHE[url]
-    try:
-        session = _get_http_session()
-        async with session.get(url, timeout=aiohttp.ClientTimeout(total=8)) as resp:
-            if resp.status == 200:
-                data = await resp.json()
-                _POKEAPI_CACHE[url] = data
-                return data
-    except Exception as _e:
-        logger.debug(f"[CACHE] PokéAPI fetch failed for {url}: {_e}")
+    session = _get_http_session()
+    last_err = None
+    for attempt in range(2):  # try once, retry once on timeout/transient failure
+        try:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    _POKEAPI_CACHE[url] = data
+                    return data
+                last_err = f"status {resp.status}"
+        except Exception as _e:
+            last_err = str(_e)
+        await asyncio.sleep(0.5)
+    logger.debug(f"[CACHE] PokéAPI fetch failed for {url} after retries: {last_err}")
     return None
 
 async def _cached_sprite_bytes(url: str) -> bytes | None:
@@ -5792,46 +5797,44 @@ async def travel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 async def get_evolution_stage(session: aiohttp.ClientSession, species_url: str, pokemon_name: str) -> str:
     """Determines the evolution stage of a Pokémon automatically via PokeAPI."""
     try:
-        async with session.get(species_url) as resp:
-            if resp.status != 200:
-                return 'base'
-            species_data = await resp.json()
-            
-            # Check for legendary/mythical status fallback
-            if species_data.get("is_legendary"):
-                return 'legendary'
-            if species_data.get("is_mythical"):
-                return 'mythical'
+        species_data = await _cached_pokeapi_get(species_url)
+        if not species_data:
+            return 'base'
 
-            evo_chain_url = species_data["evolution_chain"]["url"]
+        # Check for legendary/mythical status fallback
+        if species_data.get("is_legendary"):
+            return 'legendary'
+        if species_data.get("is_mythical"):
+            return 'mythical'
 
-        async with session.get(evo_chain_url) as resp:
-            if resp.status != 200:
-                return 'base'
-            evo_data = await resp.json()
-            chain = evo_data["chain"]
+        evo_chain_url = species_data["evolution_chain"]["url"]
 
-            # Recursively traverse the evolution tree
-            def find_node(current_node, target_name, depth=0):
-                if current_node["species"]["name"].lower() == target_name.lower():
-                    has_evos = len(current_node["evolves_to"]) > 0
-                    return depth, has_evos
-                for next_node in current_node["evolves_to"]:
-                    res = find_node(next_node, target_name, depth + 1)
-                    if res:
-                        return res
-                return None
-            
-            result = find_node(chain, pokemon_name)
-            if not result:
-                return 'base'
-            
-            depth, has_evos = result
-            
-            if depth == 0:
-                return 'base' if has_evos else 'single'
-            else:
-                return 'middle' if has_evos else 'final'
+        evo_data = await _cached_pokeapi_get(evo_chain_url)
+        if not evo_data:
+            return 'base'
+        chain = evo_data["chain"]
+
+        # Recursively traverse the evolution tree
+        def find_node(current_node, target_name, depth=0):
+            if current_node["species"]["name"].lower() == target_name.lower():
+                has_evos = len(current_node["evolves_to"]) > 0
+                return depth, has_evos
+            for next_node in current_node["evolves_to"]:
+                res = find_node(next_node, target_name, depth + 1)
+                if res:
+                    return res
+            return None
+
+        result = find_node(chain, pokemon_name)
+        if not result:
+            return 'base'
+
+        depth, has_evos = result
+
+        if depth == 0:
+            return 'base' if has_evos else 'single'
+        else:
+            return 'middle' if has_evos else 'final'
 
     except Exception as e:
         logger.error(f"Error determining evolution stage: {e}")
@@ -5879,14 +5882,20 @@ async def fetch_move_info(session: aiohttp.ClientSession, url: str, session_over
         return None
 
     # Use shared session if provided session is None/closed, else use it directly
-    try:
-        sess = session if session and not session.closed else _get_http_session()
-        async with sess.get(url) as resp:
-            if resp.status == 200:
-                data = await resp.json()
-                return await _parse_move(data)
-    except Exception as e:
-        logger.error(f"Failed fetching move: {e}")
+    sess = session if session and not session.closed else _get_http_session()
+    last_err = None
+    for attempt in range(2):  # try once, retry once on timeout/transient failure
+        try:
+            timeout = aiohttp.ClientTimeout(total=8)
+            async with sess.get(url, timeout=timeout) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    return await _parse_move(data)
+                last_err = f"status {resp.status}"
+        except Exception as e:
+            last_err = str(e)
+        await asyncio.sleep(0.5)  # brief pause before retry
+    logger.error(f"Failed fetching move {url} after retries: {last_err}")
     return None
 
 
@@ -6106,34 +6115,33 @@ async def compute_initial_moveset(pokemon_id_or_name, level: int) -> list:
         lookup_key = normalize_species_lookup_name(pokemon_id_or_name)
         if not lookup_key:
             return FALLBACK
-        async with aiohttp.ClientSession() as session:
-            api_url = f"https://pokeapi.co/api/v2/pokemon/{str(lookup_key).lower()}"
-            async with session.get(api_url) as resp:
-                if resp.status != 200:
-                    return FALLBACK
-                data = await resp.json()
+        session = _get_http_session()
+        api_url = f"https://pokeapi.co/api/v2/pokemon/{str(lookup_key).lower()}"
+        data = await _cached_pokeapi_get(api_url)
+        if not data:
+            return FALLBACK
 
-            valid_moves = []  # (level_learned_at, url, name)
-            for m in data["moves"]:
-                for v in m["version_group_details"]:
-                    if v["move_learn_method"]["name"] == "level-up" and v["level_learned_at"] <= level:
-                        valid_moves.append((v["level_learned_at"], m["move"]["url"], m["move"]["name"]))
-                        break
-            valid_moves.sort(key=lambda x: x[0], reverse=True)
+        valid_moves = []  # (level_learned_at, url, name)
+        for m in data["moves"]:
+            for v in m["version_group_details"]:
+                if v["move_learn_method"]["name"] == "level-up" and v["level_learned_at"] <= level:
+                    valid_moves.append((v["level_learned_at"], m["move"]["url"], m["move"]["name"]))
+                    break
+        valid_moves.sort(key=lambda x: x[0], reverse=True)
 
-            moveset = []
-            seen = set()
-            for _, url, name in valid_moves:
-                if name in seen:
-                    continue
-                seen.add(name)
-                mi = await fetch_move_info(session, url)
-                if mi and (mi.get("power") or 0) > 0 and mi.get("damage_class") != "status":
-                    moveset.append(name)
-                    if len(moveset) == 4:
-                        break
+        moveset = []
+        seen = set()
+        for _, url, name in valid_moves:
+            if name in seen:
+                continue
+            seen.add(name)
+            mi = await fetch_move_info(session, url)
+            if mi and (mi.get("power") or 0) > 0 and mi.get("damage_class") != "status":
+                moveset.append(name)
+                if len(moveset) == 4:
+                    break
 
-            return moveset or FALLBACK
+        return moveset or FALLBACK
     except Exception as e:
         logger.error(f"Error computing initial moveset: {e}")
         return FALLBACK
@@ -6142,97 +6150,96 @@ async def compute_initial_moveset(pokemon_id_or_name, level: int) -> list:
 async def get_pokemon_battle_info(pokemon_id_or_name, level, ivs=None, evs=None, nature=None, stored_moves=None):
     """Dynamically fetches base stats and applies proper stat formulas."""
     try:
-        async with aiohttp.ClientSession() as session:
-            api_url = f"https://pokeapi.co/api/v2/pokemon/{str(pokemon_id_or_name).lower()}"
-            async with session.get(api_url) as resp:
-                if resp.status != 200: return None
-                data = await resp.json()
+        session = _get_http_session()
+        api_url = f"https://pokeapi.co/api/v2/pokemon/{str(pokemon_id_or_name).lower()}"
+        data = await _cached_pokeapi_get(api_url)
+        if not data:
+            return None
 
-                # PokeAPI base stats extraction
-                base_stats = {"hp": 50, "attack": 50, "defense": 50, "special-attack": 50, "special-defense": 50, "speed": 50}
-                for stat in data["stats"]:
-                    stat_name = stat["stat"]["name"]
-                    if stat_name in base_stats:
-                        base_stats[stat_name] = stat["base_stat"]
-                
-                # Assign default IVs/EVs/Nature if None (wild pokemon)
-                if ivs is None: ivs = generate_random_ivs()
-                if evs is None: evs = {"hp": 0, "attack": 0, "defense": 0, "special-attack": 0, "special-defense": 0, "speed": 0}
-                if nature is None: nature = random.choice(list(NATURES.keys()))
+        # PokeAPI base stats extraction
+        base_stats = {"hp": 50, "attack": 50, "defense": 50, "special-attack": 50, "special-defense": 50, "speed": 50}
+        for stat in data["stats"]:
+            stat_name = stat["stat"]["name"]
+            if stat_name in base_stats:
+                base_stats[stat_name] = stat["base_stat"]
 
-                # Official Stat Formulas
-                max_hp = math.floor(((2 * base_stats["hp"] + ivs["hp"] + evs["hp"]/4 + 100) * level) / 100) + 10
-                attack = math.floor((((2 * base_stats["attack"] + ivs["attack"] + evs["attack"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "attack"))
-                defense = math.floor((((2 * base_stats["defense"] + ivs["defense"] + evs["defense"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "defense"))
-                sp_atk = math.floor((((2 * base_stats["special-attack"] + ivs["special-attack"] + evs["special-attack"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "special-attack"))
-                sp_def = math.floor((((2 * base_stats["special-defense"] + ivs["special-defense"] + evs["special-defense"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "special-defense"))
-                speed = math.floor((((2 * base_stats["speed"] + ivs["speed"] + evs["speed"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "speed"))
+        # Assign default IVs/EVs/Nature if None (wild pokemon)
+        if ivs is None: ivs = generate_random_ivs()
+        if evs is None: evs = {"hp": 0, "attack": 0, "defense": 0, "special-attack": 0, "special-defense": 0, "speed": 0}
+        if nature is None: nature = random.choice(list(NATURES.keys()))
 
-                # Extract types
-                types = [t["type"]["name"] for t in data["types"]]
+        # Official Stat Formulas
+        max_hp = math.floor(((2 * base_stats["hp"] + ivs["hp"] + evs["hp"]/4 + 100) * level) / 100) + 10
+        attack = math.floor((((2 * base_stats["attack"] + ivs["attack"] + evs["attack"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "attack"))
+        defense = math.floor((((2 * base_stats["defense"] + ivs["defense"] + evs["defense"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "defense"))
+        sp_atk = math.floor((((2 * base_stats["special-attack"] + ivs["special-attack"] + evs["special-attack"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "special-attack"))
+        sp_def = math.floor((((2 * base_stats["special-defense"] + ivs["special-defense"] + evs["special-defense"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "special-defense"))
+        speed = math.floor((((2 * base_stats["speed"] + ivs["speed"] + evs["speed"]/4) * level) / 100 + 5) * get_nature_modifier(nature, "speed"))
 
-                # Fetch Catch Rate
-                catch_rate = 45
-                species_url = data["species"]["url"]
-                async with session.get(species_url) as s_resp:
-                    if s_resp.status == 200:
-                        s_data = await s_resp.json()
-                        catch_rate = s_data.get("capture_rate", 45)
+        # Extract types
+        types = [t["type"]["name"] for t in data["types"]]
 
-                # Extract Level-up Moves
-                moves_data = []
-                if stored_moves:
-                    for m_name in stored_moves:
-                        mi = await fetch_move_info(session, f"https://pokeapi.co/api/v2/move/{m_name}/")
-                        if mi and (mi.get("power") or 0) > 0 and mi.get("damage_class") != "status":
-                            moves_data.append(mi)
-                    # If all stored moves were invalid (status/0-power), fall through
-                    # to the level-up computation below so we still get 4 valid moves.
-                    if not moves_data:
-                        stored_moves = None
+        # Fetch Catch Rate
+        catch_rate = 45
+        species_url = data["species"]["url"]
+        s_data = await _cached_pokeapi_get(species_url)
+        if s_data:
+            catch_rate = s_data.get("capture_rate", 45)
 
-                if not stored_moves:
-                    valid_moves = []
-                    for m in data["moves"]:
-                        for v in m["version_group_details"]:
-                            if v["move_learn_method"]["name"] == "level-up" and v["level_learned_at"] <= level:
-                                valid_moves.append((v["level_learned_at"], m["move"]["url"], m["move"]["name"]))
-                                break
-                    
-                    valid_moves.sort(key=lambda x: x[0], reverse=True)
+        # Extract Level-up Moves
+        moves_data = []
+        if stored_moves:
+            for m_name in stored_moves:
+                mi = await fetch_move_info(session, f"https://pokeapi.co/api/v2/move/{m_name}/")
+                if mi and (mi.get("power") or 0) > 0 and mi.get("damage_class") != "status":
+                    moves_data.append(mi)
+            # If all stored moves were invalid (status/0-power), fall through
+            # to the level-up computation below so we still get 4 valid moves.
+            if not moves_data:
+                stored_moves = None
 
-                    seen_moves = set()
-                    for lvl, url, m_name in valid_moves:
-                        if m_name not in seen_moves:
-                            seen_moves.add(m_name)
-                            mi = await fetch_move_info(session, url)
-                            if mi and mi.get("power", 0) > 0 and mi.get("damage_class") != "status":
-                                moves_data.append(mi)
-                                if len(moves_data) == 4:
-                                    break
+        if not stored_moves:
+            valid_moves = []
+            for m in data["moves"]:
+                for v in m["version_group_details"]:
+                    if v["move_learn_method"]["name"] == "level-up" and v["level_learned_at"] <= level:
+                        valid_moves.append((v["level_learned_at"], m["move"]["url"], m["move"]["name"]))
+                        break
 
-                if not moves_data:
-                    mi = await fetch_move_info(session, "https://pokeapi.co/api/v2/move/33/") # Tackle
-                    if mi: moves_data.append(mi)
+            valid_moves.sort(key=lambda x: x[0], reverse=True)
 
-                return {
-                    "id": data["id"],
-                    "name": data["name"].capitalize(),
-                    "base_stats": base_stats,
-                    "ivs": ivs,
-                    "evs": evs,
-                    "nature": nature,
-                    "max_hp": max_hp,
-                    "attack": attack,
-                    "defense": defense,
-                    "sp_atk": sp_atk,
-                    "sp_def": sp_def,
-                    "speed": speed,
-                    "types": types,
-                    "moves": moves_data,
-                    "catch_rate": catch_rate,
-                    "sprite": data["sprites"]["other"]["official-artwork"]["front_default"]
-                }
+            seen_moves = set()
+            for lvl, url, m_name in valid_moves:
+                if m_name not in seen_moves:
+                    seen_moves.add(m_name)
+                    mi = await fetch_move_info(session, url)
+                    if mi and mi.get("power", 0) > 0 and mi.get("damage_class") != "status":
+                        moves_data.append(mi)
+                        if len(moves_data) == 4:
+                            break
+
+        if not moves_data:
+            mi = await fetch_move_info(session, "https://pokeapi.co/api/v2/move/33/") # Tackle
+            if mi: moves_data.append(mi)
+
+        return {
+            "id": data["id"],
+            "name": data["name"].capitalize(),
+            "base_stats": base_stats,
+            "ivs": ivs,
+            "evs": evs,
+            "nature": nature,
+            "max_hp": max_hp,
+            "attack": attack,
+            "defense": defense,
+            "sp_atk": sp_atk,
+            "sp_def": sp_def,
+            "speed": speed,
+            "types": types,
+            "moves": moves_data,
+            "catch_rate": catch_rate,
+            "sprite": data["sprites"]["other"]["official-artwork"]["front_default"]
+        }
     except Exception as e:
         logger.error(f"Error fetching battle info: {e}")
         return None
@@ -6463,31 +6470,36 @@ async def _hunt_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     pokemon_name = "Unknown"
     level = 1
     
-    # Fetch from PokeAPI
+    # Fetch from PokeAPI (via the shared, retry-hardened, in-memory-cached
+    # getter — a single slow/failed PokeAPI response used to permanently
+    # kill this spawn with "The Pokémon fled... (Error fetching data)";
+    # now it retries once before giving up, and reuses cached data if this
+    # species was already fetched this session).
     try:
-        async with aiohttp.ClientSession() as session:
-            api_url = f"https://pokeapi.co/api/v2/pokemon/{pokemon_id}"
-            async with session.get(api_url) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    raw_name = data["name"]
-                    pokemon_name = raw_name.capitalize()
-                    poke_numeric_id = data["id"]
-                    
-                    # Use shiny or normal official artwork based on shiny roll
-                    if is_shiny:
-                        sprite_url = shiny_sprite_url(poke_numeric_id)
-                    else:
-                        sprite_url = data["sprites"]["other"]["official-artwork"]["front_default"]
-                    species_url = data["species"]["url"]
-                    
-                    # Determine evolution stage dynamically via API
-                    if rarity == "common":
-                        stage = await get_evolution_stage(session, species_url, raw_name)
-                    else:
-                        stage = rarity
-                        
-                    level = calculate_level(stage, rarity)
+        api_url = f"https://pokeapi.co/api/v2/pokemon/{pokemon_id}"
+        data = await _cached_pokeapi_get(api_url)
+        if data:
+            raw_name = data["name"]
+            pokemon_name = raw_name.capitalize()
+            poke_numeric_id = data["id"]
+
+            # Use shiny or normal official artwork based on shiny roll
+            if is_shiny:
+                sprite_url = shiny_sprite_url(poke_numeric_id)
+            else:
+                sprite_url = data["sprites"]["other"]["official-artwork"]["front_default"]
+            species_url = data["species"]["url"]
+
+            # Determine evolution stage dynamically via API
+            session = _get_http_session()
+            if rarity == "common":
+                stage = await get_evolution_stage(session, species_url, raw_name)
+            else:
+                stage = rarity
+
+            level = calculate_level(stage, rarity)
+        else:
+            logger.error(f"PokeAPI fetch failed during hunt for pokemon_id={pokemon_id} after retries")
     except Exception as e:
         logger.error(f"PokeAPI fetch failed during hunt: {e}")
         level = random.randint(1, 100) # Fallback if API fails
@@ -6527,7 +6539,7 @@ async def _hunt_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         #    if the trainer's random 45–50 target has been reached ──────────
         await _captcha_register_hunt(user.id, context, update.message.chat_id)
     else:
-        await update.message.reply_text("The Pokémon fled before you could see it! (Error fetching data)")
+        await update.message.reply_text("⚠️ Couldn't reach the Pokémon database just now — please try /hunt again in a few seconds.")
 
 # EV Mapping definitions for cleaner formatting
 STAT_NAME_MAPPING = {
@@ -13785,17 +13797,15 @@ async def _safari_hunt_encounter(user_id: int, region: str,
     poke_numeric_id = pkmn_id
 
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(f"https://pokeapi.co/api/v2/pokemon/{pkmn_id}") as resp:
-                if resp.status == 200:
-                    data         = await resp.json()
-                    raw_name     = data["name"]
-                    pokemon_name = raw_name.capitalize()
-                    poke_numeric_id = data["id"]
-                    if is_shiny:
-                        sprite_url = shiny_sprite_url(poke_numeric_id)
-                    else:
-                        sprite_url = data["sprites"]["other"]["official-artwork"]["front_default"]
+        data = await _cached_pokeapi_get(f"https://pokeapi.co/api/v2/pokemon/{pkmn_id}")
+        if data:
+            raw_name     = data["name"]
+            pokemon_name = raw_name.capitalize()
+            poke_numeric_id = data["id"]
+            if is_shiny:
+                sprite_url = shiny_sprite_url(poke_numeric_id)
+            else:
+                sprite_url = data["sprites"]["other"]["official-artwork"]["front_default"]
     except Exception as e:
         logger.error(f"Safari PokeAPI fetch failed: {e}")
 
@@ -21258,6 +21268,7 @@ async def _nc_load_team(player_id: int, db_ids: list) -> list:
         row = cur.fetchone()
         conn.close()
         if not row:
+            logger.error(f"_nc_load_team: no user_pokemon row for db_id={db_id} player_id={player_id}")
             continue
         poke_api_id = row[0]
         info = await get_pokemon_battle_info(
@@ -21267,6 +21278,8 @@ async def _nc_load_team(player_id: int, db_ids: list) -> list:
             nature=row[3],
             stored_moves=json.loads(row[16]) if row[16] else None
         )
+        if not info:
+            logger.error(f"_nc_load_team: get_pokemon_battle_info returned None for db_id={db_id} poke_api_id={poke_api_id} player_id={player_id}")
         if info:
             _team_is_shiny = bool(row[17])
             # ── Artwork URL: always use the shiny artwork when the Pokémon is
