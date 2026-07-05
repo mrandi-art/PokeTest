@@ -3,6 +3,38 @@ import re
 import sqlite3
 import asyncio
 import aiohttp
+
+# ─────────────────────────────────────────────────────────────────────────
+# Global fix: disable Brotli ("br") in the default Accept-Encoding for every
+# aiohttp.ClientSession created anywhere in this file (there are ~17 raw
+# `aiohttp.ClientSession()` call sites plus the shared session helper).
+#
+# aiohttp advertises Brotli support by default. If the optional Brotli /
+# brotlicffi codec package isn't installed in the environment (it wasn't,
+# on this deployment), any response PokeAPI's CDN compresses with brotli
+# fails DETERMINISTICALLY — not intermittently — with:
+#   "ClientPayloadError: 400, message: Can not decode content-encoding: br"
+# This was the actual cause of "Couldn't reach the Pokémon database" (and
+# earlier, "Failed to load teams" / Safari "Unknown") firing on every single
+# /hunt, battle, and Safari spawn: every request was doomed before it even
+# reached the retry logic, since the failure isn't transient.
+#
+# Rather than editing all ~17 call sites individually, we wrap the
+# ClientSession constructor itself, right after import — every existing
+# `aiohttp.ClientSession()` call anywhere in the file automatically gets
+# `Accept-Encoding: gzip, deflate` (no brotli) with zero other code changes.
+_original_aiohttp_client_session = aiohttp.ClientSession
+
+
+def _tuned_client_session(*args, **kwargs):
+    headers = kwargs.pop("headers", None) or {}
+    # Don't clobber a caller-provided Accept-Encoding if one was explicitly set.
+    headers.setdefault("Accept-Encoding", "gzip, deflate")
+    kwargs["headers"] = headers
+    return _original_aiohttp_client_session(*args, **kwargs)
+
+
+aiohttp.ClientSession = _tuned_client_session
 import random
 import math
 import json
@@ -58,7 +90,12 @@ _MEGA_INVENTORY_CACHE: dict[tuple, list] = {}
 _SHARED_HTTP_SESSION: aiohttp.ClientSession | None = None
 
 def _get_http_session() -> aiohttp.ClientSession:
-    """Return the shared aiohttp ClientSession, creating it if needed."""
+    """Return the shared aiohttp ClientSession, creating it if needed.
+
+    Brotli is disabled globally via the aiohttp.ClientSession patch applied
+    right after import (see top of file) — this session inherits that
+    automatically, no need to pass headers here too.
+    """
     global _SHARED_HTTP_SESSION
     if _SHARED_HTTP_SESSION is None or _SHARED_HTTP_SESSION.closed:
         _SHARED_HTTP_SESSION = aiohttp.ClientSession()
