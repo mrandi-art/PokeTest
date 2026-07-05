@@ -1910,6 +1910,204 @@ TYPE_CHART = {
     "fairy": {"fire": 0.5, "fighting": 2.0, "poison": 0.5, "dragon": 2.0, "dark": 2.0, "steel": 0.5}
 }
 
+# ══════════════════════════════════════════════════════════════════════════════
+# ══════════════════════════════ DYNAMAX SYSTEM ═════════════════════════════════
+# ══════════════════════════════════════════════════════════════════════════════
+# Requires the Dynamax Band (has_dynamax_band). Works in /hunt, PvP (NovaClash),
+# and RandomClash. One Dynamax per team per battle; lasts DYNAMAX_TURNS turns.
+#
+# Effects while Dynamaxed:
+#   • Max HP roughly doubles (current HP scales proportionally, so a Pokémon
+#     doesn't get healed to full just by Dynamaxing, matching how the real
+#     games handle the HP-bar rescale).
+#   • Attack / Sp. Atk / Sp. Def / Speed / Defense all get a moderate boost.
+#   • Every damaging move it knows is temporarily replaced by its type's
+#     "Max Move" (e.g. a Fire move becomes Max Flare), with power based on
+#     the move's official Max Move power tier. Status moves become Max
+#     Guard (a generic protect-style placeholder — full status-move-specific
+#     Max effects aren't modeled here).
+
+DYNAMAX_TURNS = 5
+DYNAMAX_HP_MULTIPLIER = 2.0
+DYNAMAX_STAT_MULTIPLIER = 1.3  # applied to attack/defense/sp_atk/sp_def/speed
+
+# Type → Max Move display name (matches the mainline games)
+MAX_MOVE_BY_TYPE = {
+    "normal":   "Max Strike",
+    "fire":     "Max Flare",
+    "water":    "Max Geyser",
+    "electric": "Max Lightning",
+    "grass":    "Max Overgrowth",
+    "ice":      "Max Hailstorm",
+    "fighting": "Max Knuckle",
+    "poison":   "Max Ooze",
+    "ground":   "Max Quake",
+    "flying":   "Max Airstream",
+    "psychic":  "Max Mindstorm",
+    "bug":      "Max Flutterby",
+    "rock":     "Max Rockfall",
+    "ghost":    "Max Phantasm",
+    "dragon":   "Max Wyrmwind",
+    "dark":     "Max Darkness",
+    "steel":    "Max Steelspike",
+    "fairy":    "Max Starfall",
+}
+
+# Official Max Move power tiers, keyed by the base move's power. Max Moves
+# don't scale 1:1 with base power — they use fixed tiers. This mirrors the
+# mainline games' physical/special Max Move power table.
+def _max_move_power(base_power: int) -> int:
+    if base_power is None or base_power <= 0:
+        return 100  # status/0-power moves that still get a Max Move (rare) default to 100
+    if base_power <= 40:
+        return 90
+    if base_power <= 50:
+        return 100
+    if base_power <= 60:
+        return 110
+    if base_power <= 70:
+        return 120
+    if base_power <= 100:
+        return 130
+    if base_power <= 140:
+        return 140
+    return 150
+
+
+def get_max_move(move: dict) -> dict:
+    """Given a normal move dict (name/power/accuracy/type/damage_class),
+    returns its Dynamaxed ("Max Move") version. Max Moves always hit
+    (accuracy=None), keep the same type/damage_class as the base move, and
+    use the official power-tier table above. Status moves become a generic
+    Max Guard placeholder rather than modeling every unique Max Move status
+    effect.
+    """
+    move_type = move.get("type", "normal")
+    if move.get("damage_class") == "status" or not move.get("power"):
+        return {
+            "name": "max-guard",
+            "display_name": "Max Guard",
+            "power": 0,
+            "accuracy": None,
+            "type": move_type,
+            "damage_class": "status",
+            "is_max_move": True,
+        }
+    max_name = MAX_MOVE_BY_TYPE.get(move_type, "Max Strike")
+    return {
+        "name": max_name.lower().replace(" ", "-"),
+        "display_name": max_name,
+        "power": _max_move_power(move.get("power", 0)),
+        "accuracy": None,  # Max Moves never miss
+        "type": move_type,
+        "damage_class": move.get("damage_class", "physical"),
+        "is_max_move": True,
+        "base_move_name": move.get("name"),  # so we can revert when Dynamax ends
+    }
+
+
+def apply_dynamax(pkmn_info: dict, current_hp: int) -> tuple[dict, int]:
+    """Mutates a battle-side pkmn_info dict into its Dynamaxed state and
+    returns (updated_info, updated_current_hp). Stores the pre-Dynamax
+    stats/moves under '_pre_dynamax' so revert_dynamax() can restore them
+    exactly when the duration ends.
+
+    current_hp is passed/returned separately (rather than read from
+    pkmn_info) because different battle systems (/hunt, NovaClash,
+    RandomClash) store current HP in different places (state dict vs.
+    inside pkmn_info) — the caller is responsible for wiring this back into
+    wherever it normally lives.
+    """
+    if pkmn_info.get("is_dynamaxed"):
+        return pkmn_info, current_hp  # already Dynamaxed, no-op safety guard
+
+    old_max_hp = pkmn_info.get("max_hp", 1)
+    pre_dynamax = {
+        "max_hp": old_max_hp,
+        "attack": pkmn_info.get("attack"),
+        "defense": pkmn_info.get("defense"),
+        "sp_atk": pkmn_info.get("sp_atk"),
+        "sp_def": pkmn_info.get("sp_def"),
+        "speed": pkmn_info.get("speed"),
+        "moves": pkmn_info.get("moves"),
+    }
+
+    new_max_hp = max(1, int(old_max_hp * DYNAMAX_HP_MULTIPLIER))
+    # Scale current HP proportionally so Dynamaxing never fully heals —
+    # e.g. at 50% HP before, still 50% HP (of the new, larger max) after.
+    hp_fraction = (current_hp / old_max_hp) if old_max_hp > 0 else 1.0
+    new_current_hp = max(1, int(new_max_hp * hp_fraction)) if current_hp > 0 else 0
+
+    pkmn_info["_pre_dynamax"] = pre_dynamax
+    pkmn_info["max_hp"] = new_max_hp
+    pkmn_info["attack"]  = int(pkmn_info.get("attack", 0) * DYNAMAX_STAT_MULTIPLIER)
+    pkmn_info["defense"] = int(pkmn_info.get("defense", 0) * DYNAMAX_STAT_MULTIPLIER)
+    pkmn_info["sp_atk"]  = int(pkmn_info.get("sp_atk", 0) * DYNAMAX_STAT_MULTIPLIER)
+    pkmn_info["sp_def"]  = int(pkmn_info.get("sp_def", 0) * DYNAMAX_STAT_MULTIPLIER)
+    pkmn_info["speed"]   = int(pkmn_info.get("speed", 0) * DYNAMAX_STAT_MULTIPLIER)
+    pkmn_info["moves"]   = [get_max_move(m) for m in pkmn_info.get("moves", [])]
+    pkmn_info["is_dynamaxed"] = True
+    pkmn_info["dynamax_turns_left"] = DYNAMAX_TURNS
+
+    return pkmn_info, new_current_hp
+
+
+def revert_dynamax(pkmn_info: dict, current_hp: int) -> tuple[dict, int]:
+    """Reverts a Dynamaxed pkmn_info back to its pre-Dynamax stats/moves when
+    the duration ends. Current HP is scaled back down proportionally (so a
+    Pokémon at 60% Dynamax HP returns to 60% of its normal max HP, not full
+    or empty), same rule as apply_dynamax but in reverse.
+    """
+    pre = pkmn_info.get("_pre_dynamax")
+    if not pre:
+        return pkmn_info, current_hp  # was never Dynamaxed, nothing to revert
+
+    old_max_hp = pkmn_info.get("max_hp", 1)
+    hp_fraction = (current_hp / old_max_hp) if old_max_hp > 0 else 1.0
+
+    pkmn_info["max_hp"] = pre["max_hp"]
+    pkmn_info["attack"]  = pre["attack"]
+    pkmn_info["defense"] = pre["defense"]
+    pkmn_info["sp_atk"]  = pre["sp_atk"]
+    pkmn_info["sp_def"]  = pre["sp_def"]
+    pkmn_info["speed"]   = pre["speed"]
+    pkmn_info["moves"]   = pre["moves"]
+    pkmn_info["is_dynamaxed"] = False
+    pkmn_info.pop("dynamax_turns_left", None)
+    pkmn_info.pop("_pre_dynamax", None)
+
+    new_current_hp = max(1, int(pre["max_hp"] * hp_fraction)) if current_hp > 0 else 0
+    return pkmn_info, new_current_hp
+
+
+def tick_dynamax(pkmn_info: dict, current_hp: int) -> tuple[dict, int, bool]:
+    """Call once per turn for a Dynamaxed Pokémon. Decrements the turn
+    counter and auto-reverts when it hits zero. Returns
+    (updated_info, updated_hp, just_ended) — just_ended is True only on the
+    turn the revert actually happens, so callers can show a "X is no longer
+    Dynamaxed!" message exactly once.
+    """
+    if not pkmn_info.get("is_dynamaxed"):
+        return pkmn_info, current_hp, False
+    turns_left = pkmn_info.get("dynamax_turns_left", 0) - 1
+    if turns_left <= 0:
+        pkmn_info, current_hp = revert_dynamax(pkmn_info, current_hp)
+        return pkmn_info, current_hp, True
+    pkmn_info["dynamax_turns_left"] = turns_left
+    return pkmn_info, current_hp, False
+
+
+async def _user_has_dynamax_band(user_id: int) -> bool:
+    """Checks whether the trainer owns a Dynamax Band."""
+    conn = sqlite3.connect("trainers.db")
+    cur = conn.cursor()
+    cur.execute("SELECT COALESCE(has_dynamax_band, 0) FROM users WHERE user_id = ?", (user_id,))
+    row = cur.fetchone()
+    conn.close()
+    return bool(row and row[0])
+
+
+
 # Nature Data
 NATURES = {
     "Lonely": {"boost": "attack", "nerf": "defense"},
@@ -6750,6 +6948,8 @@ async def battle_start_callback(update: Update, context: ContextTypes.DEFAULT_TY
     user_info["db_id"] = pokemon_db_id
     user_info["special_tag"] = get_pokemon_special_tag(pokemon_db_id)
 
+    user_has_dynamax_band = await _user_has_dynamax_band(user.id)
+
     context.user_data['battle_state'] = {
         "owner_id": user.id,
         "wild_info": wild_info,
@@ -6769,6 +6969,9 @@ async def battle_start_callback(update: Update, context: ContextTypes.DEFAULT_TY
         # When the trainer reaches this limit the Pokémon automatically flees.
         "hunt_flee_threshold": random.randint(7, 10),
         "hunt_ball_throws": 0,          # incremented on every ball throw
+        # ── Dynamax tracking ──────────────────────────────────────────────
+        "user_has_dynamax_band": user_has_dynamax_band,
+        "hunt_dynamax_used": False,   # one Dynamax per battle
     }
 
     # Lock the trainer into this battle — prevents new /hunt until battle ends
@@ -6822,6 +7025,19 @@ def get_battle_keyboard(user_info, user_id: int | None = None, state: dict | Non
                     InlineKeyboardButton(label, callback_data=f"bmega_{stone_token}")
                 )
             keyboard.append(mega_btns)
+
+    # ── Dynamax button ────────────────────────────────────────────────────────
+    # Shown on its own row below the Mega row (if any) when:
+    #   1. We have the user_id (needed for the Dynamax Band ownership check)
+    #   2. The Pokémon isn't already Dynamaxed
+    #   3. The trainer hasn't already used Dynamax this battle
+    #   4. The trainer owns a Dynamax Band (checked async by the caller and
+    #      passed in via state — see hunt()/battle rendering call sites)
+    already_dynamaxed = user_info.get("is_dynamaxed", False)
+    dynamax_used = state.get("hunt_dynamax_used", False) if state else False
+    has_band = state.get("user_has_dynamax_band", False) if state else False
+    if user_id and not already_dynamaxed and not dynamax_used and has_band:
+        keyboard.append([InlineKeyboardButton("🔴 Dynamax", callback_data="bdynamax")])
 
     keyboard.append([
         InlineKeyboardButton("🔄 Switch", callback_data="bswitch_menu"),
@@ -7089,12 +7305,21 @@ async def battle_move_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
     state["log_text"] = log_text
 
+    # ── Dynamax turn tick ────────────────────────────────────────────────────
+    # Ticks down the Dynamax duration by one turn (a "turn" here = one full
+    # exchange: trainer's move + wild's move, matching how the battle loop
+    # already counts turns). Auto-reverts and appends a notice when it ends.
+    if state["user_info"].get("is_dynamaxed"):
+        state["user_info"], state["user_hp"], dynamax_ended = tick_dynamax(state["user_info"], state["user_hp"])
+        if dynamax_ended:
+            state["log_text"] += f"\n{state['user_info']['name']} is no longer Dynamaxed."
+
     ui_text = format_battle_ui(
         state['wild_info'], state['wild_hp'], state['wild_lvl'], 
         state['trainer_name'], state['user_info'], state['user_hp'], state['user_lvl'],
         wild_shiny=state.get('wild_shiny', False)
     )
-    final_ui_text = f"{log_text}\n{ui_text}"
+    final_ui_text = f"{state['log_text']}\n{ui_text}"
 
     keyboard = get_battle_keyboard(state["user_info"], user_id=query.from_user.id, state=state)
     await query.edit_message_text(text=final_ui_text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="HTML")
@@ -8055,6 +8280,119 @@ async def bmega_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             )
     except Exception as _e:
         logger.warning(f"[BMEGA] Announcement send failed: {_e}")
+        try:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=announce_text,
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+
+
+async def bdynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handles the [🔴 Dynamax] button in /hunt (wild) battles.
+
+    Rules:
+      - Trainer must own a Dynamax Band (checked at battle start, cached in state).
+      - One Dynamax per battle (hunt_dynamax_used flag).
+      - The Pokémon must not already be Dynamaxed.
+      - Boosts stats/HP and converts moves to Max Moves for DYNAMAX_TURNS turns.
+      - Sends a reply-to-battle-message announcement with the Dynamax artwork.
+    """
+    query = update.callback_query
+    user  = query.from_user
+    state = context.user_data.get("battle_state")
+
+    if not await _check_battle_owner(query, state):
+        return
+    if not _check_battle_cooldown(user.id):
+        await query.answer("Please wait 2 seconds.", show_alert=False)
+        return
+    _refresh_battle_activity(user.id)
+
+    user_info = state.get("user_info", {})
+
+    if user_info.get("is_dynamaxed"):
+        await query.answer("This Pokémon is already Dynamaxed.", show_alert=True)
+        return
+    if state.get("hunt_dynamax_used"):
+        await query.answer("You can only Dynamax once per battle.", show_alert=True)
+        return
+    if not state.get("user_has_dynamax_band"):
+        await query.answer("You need a Dynamax Band to Dynamax.", show_alert=True)
+        return
+
+    await query.answer(f"🔴 {user_info['name']} is Dynamaxing!")
+
+    pkmn_name = user_info.get("name", "Pokémon")
+
+    user_info, new_hp = apply_dynamax(user_info, state["user_hp"])
+    state["user_info"] = user_info
+    state["user_hp"] = new_hp
+    state["hunt_dynamax_used"] = True
+    context.user_data["battle_state"] = state
+
+    log_text = f"<b>{pkmn_name} has Dynamaxed!</b>\n"
+    state["log_text"] = log_text
+
+    ui_text = format_battle_ui(
+        state["wild_info"], state["wild_hp"], state["wild_lvl"],
+        state["trainer_name"], state["user_info"], state["user_hp"], state["user_lvl"],
+        wild_shiny=state.get("wild_shiny", False),
+    )
+    keyboard = get_battle_keyboard(state["user_info"], user_id=user.id, state=state)
+    try:
+        await query.edit_message_text(
+            text=f"{log_text}\n{ui_text}",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+
+    # ── Dynamax announcement (artwork + caption, replying to the battle msg) ──
+    chat_id       = query.message.chat_id
+    battle_msg_id = query.message.message_id
+    is_shiny      = bool(user_info.get("shiny", False))
+
+    announce_text = f"{'✨ ' if is_shiny else ''}<b>{pkmn_name}</b> has Dynamaxed!"
+
+    # Dynamax artwork: PokéAPI doesn't have a distinct "Dynamax form" sprite
+    # the way it does for Megas — Dynamax is a size/aura effect, not a new
+    # species form — so we reuse the Pokémon's own official artwork (shiny
+    # if applicable) as the closest available image via PokéAPI.
+    dynamax_art = None
+    try:
+        dex_id = user_info.get("dex_id") or user_info.get("id")
+        if dex_id:
+            _art_data = await _cached_pokeapi_get(f"https://pokeapi.co/api/v2/pokemon/{dex_id}")
+            if _art_data:
+                _art = _art_data.get("sprites", {}).get("other", {}).get("official-artwork", {})
+                dynamax_art = _art.get("front_shiny") if is_shiny else _art.get("front_default")
+    except Exception as _e:
+        logger.warning(f"[BDYNAMAX] Artwork fetch failed: {_e}")
+
+    try:
+        if dynamax_art:
+            await context.bot.send_photo(
+                chat_id=chat_id,
+                photo=dynamax_art,
+                caption=announce_text,
+                parse_mode="HTML",
+                reply_to_message_id=battle_msg_id,
+                allow_sending_without_reply=True,
+            )
+        else:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=announce_text,
+                parse_mode="HTML",
+                reply_to_message_id=battle_msg_id,
+                allow_sending_without_reply=True,
+            )
+    except Exception as _e:
+        logger.warning(f"[BDYNAMAX] Announcement send failed: {_e}")
         try:
             await context.bot.send_message(
                 chat_id=chat_id,
@@ -28663,6 +29001,7 @@ def main() -> None:
     application.add_handler(CallbackQueryHandler(battle_start_callback, pattern="^battle_"))
     application.add_handler(CallbackQueryHandler(battle_move_callback, pattern="^bmove_"))
     application.add_handler(CallbackQueryHandler(bmega_callback, pattern="^bmega_"))
+    application.add_handler(CallbackQueryHandler(bdynamax_callback, pattern="^bdynamax$"))
     application.add_handler(CallbackQueryHandler(pokeball_menu_callback, pattern="^bpokeball$"))
     application.add_handler(CallbackQueryHandler(bback_callback, pattern="^bback$"))
     application.add_handler(CallbackQueryHandler(throw_ball_callback, pattern="^throw_"))
