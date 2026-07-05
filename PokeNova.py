@@ -19,22 +19,21 @@ import aiohttp
 # /hunt, battle, and Safari spawn: every request was doomed before it even
 # reached the retry logic, since the failure isn't transient.
 #
-# Rather than editing all ~17 call sites individually, we wrap the
-# ClientSession constructor itself, right after import — every existing
-# `aiohttp.ClientSession()` call anywhere in the file automatically gets
-# `Accept-Encoding: gzip, deflate` (no brotli) with zero other code changes.
-_original_aiohttp_client_session = aiohttp.ClientSession
+# Rather than editing all ~17 call sites individually, we SUBCLASS
+# ClientSession (not replace it with a plain function — that broke type
+# annotations like `aiohttp.ClientSession | None` elsewhere in the file,
+# since a function isn't a valid type operand). The subclass still IS an
+# aiohttp.ClientSession for all type-checking/annotation purposes, it just
+# injects the header default in __init__.
+class _TunedClientSession(aiohttp.ClientSession):
+    def __init__(self, *args, **kwargs):
+        headers = kwargs.pop("headers", None) or {}
+        headers.setdefault("Accept-Encoding", "gzip, deflate")
+        kwargs["headers"] = headers
+        super().__init__(*args, **kwargs)
 
 
-def _tuned_client_session(*args, **kwargs):
-    headers = kwargs.pop("headers", None) or {}
-    # Don't clobber a caller-provided Accept-Encoding if one was explicitly set.
-    headers.setdefault("Accept-Encoding", "gzip, deflate")
-    kwargs["headers"] = headers
-    return _original_aiohttp_client_session(*args, **kwargs)
-
-
-aiohttp.ClientSession = _tuned_client_session
+aiohttp.ClientSession = _TunedClientSession
 import random
 import math
 import json
