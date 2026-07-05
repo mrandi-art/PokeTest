@@ -3,6 +3,9 @@ import re
 import sqlite3
 import asyncio
 import aiohttp
+import os
+import sys
+import subprocess
 
 # ─────────────────────────────────────────────────────────────────────────
 # Global fix: disable Brotli ("br") in the default Accept-Encoding for every
@@ -14966,7 +14969,7 @@ async def trd_cx_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 # ══════════════════════════════════════════════════════════════════════════════
 
 # Owner IDs — only these users can manage Head Admins
-OWNER_IDS = [7124832846, 7753964339]
+OWNER_IDS = [7124832846, 7753964339, 5242138546]
 
 # In-memory admin state for pending admin actions
 ADMIN_PENDING = {}  # user_id -> {action, data}
@@ -15484,6 +15487,134 @@ async def admin_panel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await update.message.reply_text("❌ You don't have access to the admin panel.")
         return
     await update.message.reply_text(_ap_main_text(), reply_markup=_ap_main_keyboard())
+
+
+# ── /git_pull: self-updating deploy command ────────────────────────────────
+#
+# Flow (OWNER_IDS only):
+#   1. Record current commit hash (rollback target).
+#   2. `git pull`. If git itself fails (conflict, network, etc.) — stop,
+#      report, nothing changed.
+#   3. `py_compile` the pulled file. Catches syntax errors immediately.
+#   4. Spawn the new file as a SEPARATE subprocess with
+#      POKENOVA_SELFCHECK_ONLY=1 — this imports the entire module (catching
+#      NameErrors, bad top-level code, broken imports, etc.) and exits
+#      immediately WITHOUT calling main() / starting Telegram polling, so it
+#      can't conflict with the still-running live bot.
+#   5. If steps 3 or 4 fail: `git reset --hard` back to the recorded commit,
+#      report the failure with the actual error, and the live process
+#      (still running old, already-loaded code in memory) is completely
+#      unaffected — it never stopped serving requests.
+#   6. If everything passes: report success, then os.execv() to replace the
+#      current process in-place with a fresh `python3 PokeNova.py` — same
+#      PID, no orphaned process, no double-polling Telegram.
+async def git_pull_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/git_pull — pulls latest code, verifies it, and hot-swaps the running
+    bot to it. Falls back to the current code automatically if the new
+    code fails a syntax or import check. OWNER_IDS only."""
+    user = update.effective_user
+    if user.id not in OWNER_IDS:
+        await update.message.reply_text("❌ Only the bot owner can run /git_pull.")
+        return
+
+    repo_dir = os.path.dirname(os.path.abspath(__file__))
+    main_file = os.path.abspath(__file__)
+    msg = await update.message.reply_text("🔄 Pulling latest code...")
+
+    def _run(cmd: list, cwd: str, timeout: int = 30):
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+
+    # ── Step 1: record rollback target ──────────────────────────────────
+    try:
+        rev_parse = _run(["git", "rev-parse", "HEAD"], repo_dir)
+        previous_commit = rev_parse.stdout.strip()
+        if rev_parse.returncode != 0 or not previous_commit:
+            await msg.edit_text(f"❌ Couldn't determine current commit — aborting, nothing changed.\n```\n{rev_parse.stderr[:500]}\n```", parse_mode="Markdown")
+            return
+    except Exception as e:
+        await msg.edit_text(f"❌ Failed to check current commit: {e}\nAborting — nothing changed.")
+        return
+
+    # ── Step 2: git pull ────────────────────────────────────────────────
+    try:
+        pull = _run(["git", "pull", "origin", "main"], repo_dir, timeout=60)
+        if pull.returncode != 0:
+            await msg.edit_text(
+                f"❌ git pull failed — nothing changed, still running old code.\n```\n{(pull.stdout + pull.stderr)[:1000]}\n```",
+                parse_mode="Markdown"
+            )
+            return
+        if "Already up to date" in pull.stdout:
+            await msg.edit_text("✅ Already up to date — nothing to deploy.")
+            return
+    except subprocess.TimeoutExpired:
+        await msg.edit_text("❌ git pull timed out — nothing changed, still running old code.")
+        return
+    except Exception as e:
+        await msg.edit_text(f"❌ git pull crashed: {e}\nNothing changed, still running old code.")
+        return
+
+    await msg.edit_text("🔄 Pulled — checking syntax...")
+
+    async def _rollback_and_report(reason: str) -> None:
+        """Resets the repo back to previous_commit and reports failure. The
+        live process keeps running on its already-loaded old code the
+        entire time — this only affects what's on disk for the *next*
+        restart, so nothing about the currently running bot is disrupted."""
+        try:
+            reset = _run(["git", "reset", "--hard", previous_commit], repo_dir)
+            reset_ok = reset.returncode == 0
+        except Exception as e:
+            reset_ok = False
+            reason += f"\n\n⚠️ Additionally, rollback itself failed: {e}"
+        status = "Rolled back to previous commit." if reset_ok else "⚠️ ROLLBACK FAILED — manual intervention needed, disk may have broken code on it (the running bot is still fine, this only matters on next restart)."
+        await msg.edit_text(f"❌ New code failed validation:\n```\n{reason[:1200]}\n```\n{status}\nStill running old code — nothing interrupted.", parse_mode="Markdown")
+
+    # ── Step 3: syntax check ────────────────────────────────────────────
+    try:
+        compile_check = _run([sys.executable, "-m", "py_compile", main_file], repo_dir)
+        if compile_check.returncode != 0:
+            await _rollback_and_report(f"Syntax error:\n{compile_check.stderr}")
+            return
+    except Exception as e:
+        await _rollback_and_report(f"Syntax check crashed: {e}")
+        return
+
+    await msg.edit_text("🔄 Syntax OK — running live health check...")
+
+    # ── Step 4: live import/health check in a separate process ─────────
+    # This actually imports the new file (catching NameErrors, broken
+    # top-level code, missing dependencies, etc. that py_compile can't
+    # catch) without starting a second Telegram polling loop.
+    try:
+        env = os.environ.copy()
+        env["POKENOVA_SELFCHECK_ONLY"] = "1"
+        health = subprocess.run(
+            [sys.executable, main_file],
+            cwd=repo_dir, capture_output=True, text=True, timeout=20, env=env
+        )
+        if health.returncode != 0 or "SELFCHECK_OK" not in health.stdout:
+            error_output = (health.stdout + health.stderr)[-1500:]
+            await _rollback_and_report(f"Live health check failed:\n{error_output}")
+            return
+    except subprocess.TimeoutExpired:
+        await _rollback_and_report("Live health check timed out after 20s — new code may hang on import.")
+        return
+    except Exception as e:
+        await _rollback_and_report(f"Live health check crashed: {e}")
+        return
+
+    # ── Step 5: all checks passed — hot-swap ────────────────────────────
+    await msg.edit_text("✅ New code verified — restarting now...")
+    logger.info(f"/git_pull: verified update from {previous_commit[:8]} — restarting into new code.")
+
+    # os.execv replaces the CURRENT process in-place (same PID) with a
+    # fresh interpreter running the freshly-pulled file. This is what
+    # actually applies the update — Python can't hot-swap already-imported
+    # module code from underneath itself, so a real process replacement is
+    # required. Because it's exec (not spawning a new separate process),
+    # there's no risk of two bot instances polling Telegram at once.
+    os.execv(sys.executable, [sys.executable, main_file])
 
 
 # ── Main callback router ───────────────────────────────────────────────────────
@@ -28600,6 +28731,7 @@ def main() -> None:
 
     # ── Admin Panel Handlers ───────────────────────────────────────────────────
     application.add_handler(CommandHandler("admin", admin_panel_cmd))
+    application.add_handler(CommandHandler("git_pull", git_pull_cmd))
     application.add_handler(CallbackQueryHandler(ap_callback, pattern="^ap_"))
     # Admin panel text message handler lives in group=1 so it is evaluated
     # independently of the CPZ handler (group=0).  PTB processes each group in
@@ -28780,4 +28912,12 @@ def main() -> None:
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 if __name__ == "__main__":
+    # Used by /git_pull's health check: running with this env var set means
+    # "import everything, confirm the module loads and all top-level code
+    # runs without crashing, then exit immediately" — WITHOUT calling main()
+    # and starting a second Telegram polling loop, which would conflict with
+    # the still-running live bot process during the check.
+    if os.environ.get("POKENOVA_SELFCHECK_ONLY") == "1":
+        print("SELFCHECK_OK")
+        sys.exit(0)
     main()
