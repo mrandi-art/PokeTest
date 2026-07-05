@@ -14971,6 +14971,28 @@ async def trd_cx_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 # Owner IDs — only these users can manage Head Admins
 OWNER_IDS = [7124832846, 7753964339, 5242138546]
 
+
+def _leaderboard_excluded_ids() -> tuple:
+    """Returns the combined set of OWNER_IDS + ADMIN_IDS as a tuple, used to
+    exclude owner/admin accounts from every public leaderboard (/topnr,
+    /topdex, /topbond, /toprank, /topexp). Centralized here so adding a new
+    admin or owner automatically hides them from all leaderboards without
+    needing to edit each leaderboard query individually.
+    """
+    return tuple(set(OWNER_IDS) | set(ADMIN_IDS))
+
+
+def _leaderboard_exclusion_sql(user_id_column: str = "user_id") -> tuple[str, tuple]:
+    """Builds a SQL 'AND {column} NOT IN (?, ?, ...)' fragment plus its
+    params tuple, for use in leaderboard WHERE clauses. Returns ("", ())
+    if there happen to be no excluded IDs (never in practice, but safe).
+    """
+    excluded = _leaderboard_excluded_ids()
+    if not excluded:
+        return "", ()
+    placeholders = ",".join("?" for _ in excluded)
+    return f"AND {user_id_column} NOT IN ({placeholders})", excluded
+
 # In-memory admin state for pending admin actions
 ADMIN_PENDING = {}  # user_id -> {action, data}
 
@@ -20030,14 +20052,17 @@ async def topnr_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     # Always query fresh — no caching
     conn = sqlite3.connect("trainers.db")
     cursor = conn.cursor()
+    excl_sql, excl_params = _leaderboard_exclusion_sql("user_id")
     cursor.execute(
-        """
+        f"""
         SELECT trainer_name, COALESCE(nova_rupee, 0) AS nr, username
         FROM users
         WHERE trainer_name IS NOT NULL AND trainer_name != ''
+        {excl_sql}
         ORDER BY nr DESC
         LIMIT 10
-        """
+        """,
+        excl_params
     )
     rows = cursor.fetchall()
     conn.close()
@@ -20083,8 +20108,9 @@ async def topdex_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     # Single efficient query — one pass over user_pokemon, grouped per trainer
     conn = sqlite3.connect("trainers.db")
     cursor = conn.cursor()
+    excl_sql, excl_params = _leaderboard_exclusion_sql("u.user_id")
     cursor.execute(
-        """
+        f"""
         SELECT
             u.trainer_name,
             COUNT(up.id)                    AS total_owned,
@@ -20093,10 +20119,12 @@ async def topdex_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         FROM users u
         JOIN user_pokemon up ON up.user_id = u.user_id
         WHERE u.trainer_name IS NOT NULL AND u.trainer_name != ''
+        {excl_sql}
         GROUP BY u.user_id, u.trainer_name
         ORDER BY total_owned DESC, unique_species DESC
         LIMIT 10
-        """
+        """,
+        excl_params
     )
     rows = cursor.fetchall()
     conn.close()
@@ -20143,8 +20171,9 @@ async def topbond_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # retrieve the matching row's name / shiny / special_tag.
     conn = sqlite3.connect("trainers.db")
     cursor = conn.cursor()
+    excl_sql, excl_params = _leaderboard_exclusion_sql("u.user_id")
     cursor.execute(
-        """
+        f"""
         SELECT
             u.trainer_name,
             u.username,
@@ -20156,6 +20185,7 @@ async def topbond_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         JOIN user_pokemon up ON up.user_id = u.user_id
         WHERE
             u.trainer_name IS NOT NULL AND u.trainer_name != ''
+            {excl_sql}
             AND up.pokemon_bond = (
                 SELECT MAX(up2.pokemon_bond)
                 FROM user_pokemon up2
@@ -20164,7 +20194,8 @@ async def topbond_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         GROUP BY u.user_id
         ORDER BY up.pokemon_bond DESC
         LIMIT 10
-        """
+        """,
+        excl_params
     )
     rows = cursor.fetchall()
     conn.close()
@@ -20209,14 +20240,17 @@ async def toprank_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     conn = sqlite3.connect("trainers.db")
     cursor = conn.cursor()
+    excl_sql, excl_params = _leaderboard_exclusion_sql("user_id")
     cursor.execute(
-        """
+        f"""
         SELECT trainer_name, COALESCE(trainer_exp, 0) AS texp, username
         FROM users
         WHERE trainer_name IS NOT NULL AND trainer_name != ''
+        {excl_sql}
         ORDER BY texp DESC
         LIMIT 10
-        """
+        """,
+        excl_params
     )
     rows = cursor.fetchall()
     conn.close()
@@ -20250,14 +20284,17 @@ async def topexp_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
     conn = sqlite3.connect("trainers.db")
     cursor = conn.cursor()
+    excl_sql, excl_params = _leaderboard_exclusion_sql("user_id")
     cursor.execute(
-        """
+        f"""
         SELECT trainer_name, COALESCE(trainer_exp, 0) AS texp, username
         FROM users
         WHERE trainer_name IS NOT NULL AND trainer_name != ""
+        {excl_sql}
         ORDER BY texp DESC
         LIMIT 10
-        """
+        """,
+        excl_params
     )
     rows = cursor.fetchall()
     conn.close()
