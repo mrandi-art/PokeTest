@@ -1,7 +1,0 @@
-__pycache__/
-*.pyc
-trainers.db
-*.db
-*.db-wal
-*.db-shm
-pokemon_sprites/
