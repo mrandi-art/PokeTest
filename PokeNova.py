@@ -15640,13 +15640,10 @@ OWNER_IDS = [7124832846, 7753964339, 5242138546]
 
 
 def _leaderboard_excluded_ids() -> tuple:
-    """Returns the combined set of OWNER_IDS + ADMIN_IDS as a tuple, used to
-    exclude owner/admin accounts from every public leaderboard (/topnr,
-    /topdex, /topbond, /toprank, /topexp). Centralized here so adding a new
-    admin or owner automatically hides them from all leaderboards without
-    needing to edit each leaderboard query individually.
+    """Returns only OWNER_IDS as a tuple — only owner accounts are hidden
+    from public leaderboards. Admin accounts appear normally.
     """
-    return tuple(set(OWNER_IDS) | set(ADMIN_IDS))
+    return tuple(set(OWNER_IDS))
 
 
 def _leaderboard_exclusion_sql(user_id_column: str = "user_id") -> tuple[str, tuple]:
