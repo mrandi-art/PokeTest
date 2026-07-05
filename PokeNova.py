@@ -18538,6 +18538,20 @@ def _mega_already_used(data: dict, user_id: int) -> bool:
     return bool(data["battle_state"].get(_mega_trainer_key(data, user_id)))
 
 
+def _dynamax_trainer_key(data: dict, user_id: int) -> str:
+    """Return the per-trainer Dynamax-used flag in battle_state. This is
+    separate from _mega_trainer_key's transform_used1/2 — Dynamax and Mega
+    Evolution are independent mechanics (as in the real games), so using
+    one doesn't consume the other's slot. Still only ONE Dynamax per
+    trainer per battle."""
+    return "dynamax_used1" if user_id == data["p1_id"] else "dynamax_used2"
+
+
+def _dynamax_already_used(data: dict, user_id: int) -> bool:
+    """Return True if this trainer already used their one Dynamax this battle."""
+    return bool(data["battle_state"].get(_dynamax_trainer_key(data, user_id)))
+
+
 # Cache for raw Mega base stats (slug → {stat_name: base_stat}).
 # Base stats are immutable game data — cache forever.
 _MEGA_BASE_STATS_CACHE: dict[str, dict] = {}
@@ -18629,11 +18643,14 @@ def _nc_battle_text(data: dict) -> str:
         move_pkmn = p2_pkmn
 
     def _pkmn_display_name(pkmn):
-        """Return the correct display name respecting Mega, shiny, nickname, and special_tag."""
+        """Return the correct display name respecting Mega, Dynamax, shiny, nickname, and special_tag."""
         shiny_tag = "✨ " if pkmn.get("shiny") else ""
         if pkmn.get("is_mega") and pkmn.get("mega_display_name"):
-            return f"{shiny_tag}{pkmn['mega_display_name']}"
-        return f"{shiny_tag}{pkmn['name']}"
+            base_name = pkmn["mega_display_name"]
+        else:
+            base_name = pkmn['name']
+        dynamax_tag = " 🔴" if pkmn.get("is_dynamaxed") else ""
+        return f"{shiny_tag}{base_name}{dynamax_tag}"
 
     def render_side(trainer_name, pkmn):
         if not pkmn:
@@ -18825,6 +18842,15 @@ def _nc_battle_kbd(battle_id: str, data: dict) -> InlineKeyboardMarkup:
                     )
                 )
             rows.append(sf_btns)
+
+    # ── Dynamax button ──────────────────────────────────────────────────────
+    # Independent of the Mega/Special-Form transform slot — a trainer can use
+    # both a Mega Evolution AND a Dynamax in the same battle (they're
+    # separate mechanics), but only ONE Dynamax per trainer per battle.
+    if current_pkmn and not current_pkmn.get("is_dynamaxed") and not _dynamax_already_used(data, turn_id):
+        band_key = "p1_has_dynamax_band" if turn_id == data["p1_id"] else "p2_has_dynamax_band"
+        if bs.get(band_key):
+            rows.append([InlineKeyboardButton("🔴 Dynamax", callback_data=f"nc_dynamax:{battle_id}")])
 
     draw_label = "🤝 Draw"
     bs_draw_req = bs.get("draw_request")
@@ -22237,6 +22263,9 @@ async def _nc_start_battle(context, battle_id: str) -> None:
     # Pick a random background (stored permanently for this battle)
     battle_bg = random.choice(_NC_BACKGROUNDS)
 
+    p1_has_dynamax_band = await _user_has_dynamax_band(data["p1_id"])
+    p2_has_dynamax_band = await _user_has_dynamax_band(data["p2_id"])
+
     data["battle_state"].update({
         "team1":     team1,
         "team2":     team2,
@@ -22260,6 +22289,11 @@ async def _nc_start_battle(context, battle_id: str) -> None:
         "mega2":            False,   # legacy key — kept for in-flight battle compat
         "transform_used1":  False,   # True once P1 uses any transformation this battle
         "transform_used2":  False,   # True once P2 uses any transformation this battle
+        # ── Dynamax system (independent of the transform slot above) ───────────
+        "p1_has_dynamax_band": p1_has_dynamax_band,
+        "p2_has_dynamax_band": p2_has_dynamax_band,
+        "dynamax_used1":       False,  # True once P1 uses Dynamax this battle
+        "dynamax_used2":       False,  # True once P2 uses Dynamax this battle
     })
     data["status"] = "battle"
     _nc_save(battle_id, data)
@@ -22553,6 +22587,15 @@ async def nc_move_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                     _eot_winner = data["p2_id"] if _eot_pid == data["p1_id"] else data["p1_id"]
                     await _nc_end_battle(query, context, battle_id, winner_id=_eot_winner)
                     return
+
+    # ── Dynamax turn tick (for the trainer who just acted) ────────────────────
+    # Ticks down AFTER this trainer's own turn completes, not the opponent's —
+    # matches how Dynamax duration is counted per-trainer in the real games.
+    if attacker.get("is_dynamaxed"):
+        attacker, attacker["hp"], dynamax_ended = tick_dynamax(attacker, attacker.get("hp", 0))
+        atk_team[atk_idx] = attacker
+        if dynamax_ended:
+            bs["log"] += f"\n{attacker.get('name', 'Pokémon')} is no longer Dynamaxed."
 
     # ── Normal turn: swap turn ────────────────────────────────────────────────
     bs["turn"] = data["p2_id"] if is_p1 else data["p1_id"]
@@ -22889,6 +22932,150 @@ async def nc_mega_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     _nc_reset_timeout(battle_id, context.application)
 
 # ─── End Mega Evolution callback ───────────────────────────────────────────────
+
+# ─── Dynamax callback (shared by NovaClash and RandomClash) ────────────────────
+
+async def nc_dynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Handle the [🔴 Dynamax] button in PvP battles (both /novaclash challenges
+    and /randomclash). Pattern: nc_dynamax:{battle_id}
+
+    Rules:
+      - Requires the Dynamax Band (checked once at battle start, cached in
+        battle_state as p1_has_dynamax_band / p2_has_dynamax_band).
+      - One Dynamax per trainer per battle (dynamax_used1/2) — independent of
+        the Mega/Special-Form transform slot, so a trainer can use BOTH a
+        Mega Evolution and a Dynamax in the same battle if eligible for both.
+      - Boosts stats/HP and converts all 4 moves to Max Moves for
+        DYNAMAX_TURNS turns (ticked down in nc_move_callback each turn this
+        trainer acts).
+      - Turn is NOT consumed — same as Mega Evolution, happens mid-turn.
+      - Sends a photo announcement (Pokémon's own artwork) replying to the
+        battle message.
+    """
+    query     = update.callback_query
+    user      = query.from_user
+    parts     = query.data.split(":")
+    battle_id = parts[1]
+    data      = _nc_load(battle_id)
+
+    if not data or data["status"] != "battle":
+        await query.answer("Battle not found.", show_alert=True)
+        return
+    if user.id not in (data["p1_id"], data["p2_id"]):
+        await query.answer("You are not part of this battle.", show_alert=True)
+        return
+
+    bs = data["battle_state"]
+    if user.id != bs.get("turn"):
+        await query.answer("It's not your turn.", show_alert=True)
+        return
+    if bs.get("awaiting_switch") is not None:
+        await query.answer("Waiting for trainer to choose a replacement Pokémon.", show_alert=True)
+        return
+
+    # ── One-per-battle guard (separate from the mega/special-form slot) ────────
+    dynamax_key = _dynamax_trainer_key(data, user.id)
+    if bs.get(dynamax_key):
+        await query.answer("You have already used Dynamax this battle.", show_alert=True)
+        return
+
+    is_p1   = (user.id == data["p1_id"])
+    band_key = "p1_has_dynamax_band" if is_p1 else "p2_has_dynamax_band"
+    if not bs.get(band_key):
+        await query.answer("You need a Dynamax Band to Dynamax.", show_alert=True)
+        return
+
+    team    = bs["team1"] if is_p1 else bs["team2"]
+    atk_idx = bs["active1"] if is_p1 else bs["active2"]
+    pkmn    = team[atk_idx]
+
+    # ── SAFETY CHECK: fainted Pokémon must never Dynamax ────────────────────
+    pkmn["hp"] = max(0, pkmn.get("hp", 0))
+    _dmax_fainted_set = set(bs.get("fainted1" if is_p1 else "fainted2", []))
+    if pkmn["hp"] <= 0 or atk_idx in _dmax_fainted_set:
+        await query.answer("Your Pokémon has fainted and cannot Dynamax.", show_alert=True)
+        return
+
+    if pkmn.get("is_dynamaxed"):
+        await query.answer("This Pokémon is already Dynamaxed.", show_alert=True)
+        return
+
+    await query.answer(f"🔴 {pkmn['name']} is Dynamaxing!")
+
+    pkmn_name = pkmn.get("name", "Pokémon")
+
+    pkmn, new_hp = apply_dynamax(pkmn, pkmn.get("hp", pkmn.get("max_hp", 1)))
+    pkmn["hp"] = new_hp
+    team[atk_idx] = pkmn  # ensure the mutated dict is written back into the team list
+
+    # ── Mark the per-trainer Dynamax flag ──────────────────────────────────
+    bs[dynamax_key] = True
+
+    # ── Turn is NOT consumed ─────────────────────────────────────────────────
+    bs["log"] = f"<b>{pkmn_name} has Dynamaxed!</b>"
+
+    _nc_save(battle_id, data)
+
+    # ── Update battle visual ─────────────────────────────────────────────────
+    caption = _nc_battle_text(data)
+    kbd     = _rc_battle_kbd(battle_id, data) if _is_rc_battle(battle_id) else _nc_battle_kbd(battle_id, data)
+    await _nc_update_battle_visual(context.bot, data, caption, reply_markup=kbd)
+    _nc_save(battle_id, data)
+
+    # ── Dynamax announcement (artwork + caption, replying to battle msg) ──────
+    chat_id       = data.get("chat_id")
+    battle_msg_id = data.get("message_id")
+    is_shiny      = bool(pkmn.get("shiny", False))
+    pkmn_display  = display_name_with_shiny(pkmn_name, is_shiny)
+    announce_text = f"<b>{pkmn_display}</b> has Dynamaxed!"
+
+    # Dynamax has no distinct PokéAPI "form" (it's a size/aura effect, not a
+    # new species) — reuse the Pokémon's own official artwork, shiny if
+    # applicable, same fallback approach as /hunt's Dynamax announcement.
+    dex_id = pkmn.get("dex_id")
+    artwork_url = None
+    try:
+        if dex_id:
+            _art_data = await _cached_pokeapi_get(f"https://pokeapi.co/api/v2/pokemon/{dex_id}")
+            if _art_data:
+                _art = _art_data.get("sprites", {}).get("other", {}).get("official-artwork", {})
+                artwork_url = _art.get("front_shiny") if is_shiny else _art.get("front_default")
+    except Exception as e:
+        logger.warning(f"[DYNAMAX] Artwork fetch failed: {e}")
+
+    try:
+        if artwork_url:
+            await context.bot.send_photo(
+                chat_id=chat_id,
+                photo=artwork_url,
+                caption=announce_text,
+                parse_mode="HTML",
+                reply_to_message_id=battle_msg_id,
+                allow_sending_without_reply=True,
+            )
+        else:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=announce_text,
+                parse_mode="HTML",
+                reply_to_message_id=battle_msg_id,
+                allow_sending_without_reply=True,
+            )
+    except Exception as e:
+        logger.warning(f"[DYNAMAX] Announcement send failed: {e}")
+        try:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=announce_text,
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+
+    _nc_reset_timeout(battle_id, context.application)
+
+# ─── End Dynamax callback ───────────────────────────────────────────────────────
 
 # ─── Special Form Transformation callback (Origin / Crowned / Rider) ───────────
 
@@ -24413,6 +24600,12 @@ def _rc_battle_kbd(battle_id: str, data: dict) -> InlineKeyboardMarkup:
                 )
             rows.append(rc_sf_btns)
 
+    # ── Dynamax button ──────────────────────────────────────────────────────
+    if current_pkmn and not current_pkmn.get("is_dynamaxed") and not _dynamax_already_used(data, turn_id):
+        band_key = "p1_has_dynamax_band" if turn_id == data["p1_id"] else "p2_has_dynamax_band"
+        if bs.get(band_key):
+            rows.append([InlineKeyboardButton("🔴 Dynamax", callback_data=f"nc_dynamax:{battle_id}")])
+
     draw_label  = "🤝 Draw"
     bs_draw_req = bs.get("draw_request")
     if bs_draw_req and bs_draw_req != turn_id:
@@ -24604,6 +24797,9 @@ async def _rc_start_with_teams(context, battle_id: str, team1: list, team2: list
 
     battle_bg = random.choice(_NC_BACKGROUNDS)
 
+    p1_has_dynamax_band = await _user_has_dynamax_band(data["p1_id"])
+    p2_has_dynamax_band = await _user_has_dynamax_band(data["p2_id"])
+
     data["battle_state"].update({
         "team1":                 team1,
         "team2":                 team2,
@@ -24624,6 +24820,10 @@ async def _rc_start_with_teams(context, battle_id: str, team1: list, team2: list
         "mega2":                 False,   # legacy key — kept for in-flight battle compat
         "transform_used1":       False,   # unified: True after P1 uses any transformation
         "transform_used2":       False,   # unified: True after P2 uses any transformation
+        "p1_has_dynamax_band":   p1_has_dynamax_band,
+        "p2_has_dynamax_band":   p2_has_dynamax_band,
+        "dynamax_used1":         False,
+        "dynamax_used2":         False,
     })
     data["status"] = "battle"
     _nc_save(battle_id, data)
@@ -29261,6 +29461,7 @@ def main() -> None:
     application.add_handler(CallbackQueryHandler(nc_forfeit_yes_callback,  pattern="^nc_forfeit_yes:"))
     application.add_handler(CallbackQueryHandler(nc_forfeit_no_callback,   pattern="^nc_forfeit_no:"))
     application.add_handler(CallbackQueryHandler(nc_mega_callback,         pattern="^nc_mega:"))
+    application.add_handler(CallbackQueryHandler(nc_dynamax_callback,      pattern="^nc_dynamax:"))
     application.add_handler(CallbackQueryHandler(nc_special_transform_callback, pattern="^nc_special_form:"))
 
     # ── /rename — trainer name change (requires admin approval) ──────────────
