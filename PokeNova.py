@@ -7213,7 +7213,8 @@ def get_battle_keyboard(user_info, user_id: int | None = None, state: dict | Non
     already_dynamaxed = user_info.get("is_dynamaxed", False)
     dynamax_used = state.get("hunt_dynamax_used", False) if state else False
     has_band = state.get("user_has_dynamax_band", False) if state else False
-    if user_id and not already_dynamaxed and not dynamax_used and has_band:
+    _is_legendary_or_mythical_hunt = user_info.get("is_legendary", False) or user_info.get("is_mythical", False)
+    if user_id and not already_dynamaxed and not dynamax_used and has_band and not _is_legendary_or_mythical_hunt:
         keyboard.append([InlineKeyboardButton("Dynamax", callback_data="bdynamax")])
 
     keyboard.append([
@@ -8532,6 +8533,9 @@ async def bdynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
     if not state.get("user_has_dynamax_band"):
         await query.answer("You need a Dynamax Band to Dynamax.", show_alert=True)
+        return
+    if user_info.get("is_legendary") or user_info.get("is_mythical"):
+        await query.answer("Legendary and Mythical Pokémon cannot Dynamax.", show_alert=True)
         return
 
     await query.answer(f"{user_info['name']} is Dynamaxing!")
@@ -19188,7 +19192,8 @@ def _nc_battle_kbd(battle_id: str, data: dict) -> InlineKeyboardMarkup:
     # battle is ever possible.
     if current_pkmn and not current_pkmn.get("is_dynamaxed") and not _dynamax_already_used(data, turn_id):
         band_key = "p1_has_dynamax_band" if turn_id == data["p1_id"] else "p2_has_dynamax_band"
-        if bs.get(band_key):
+        _is_leg_myth = current_pkmn.get("is_legendary", False) or current_pkmn.get("is_mythical", False)
+        if bs.get(band_key) and not _is_leg_myth:
             rows.append([InlineKeyboardButton("Dynamax", callback_data=f"nc_dynamax:{battle_id}")])
 
     draw_label = "🤝 Draw"
@@ -23431,6 +23436,10 @@ async def nc_dynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     atk_idx = bs["active1"] if is_p1 else bs["active2"]
     pkmn    = team[atk_idx]
 
+    if pkmn.get("is_legendary") or pkmn.get("is_mythical"):
+        await query.answer("Legendary and Mythical Pokémon cannot Dynamax.", show_alert=True)
+        return
+
     # ── SAFETY CHECK: fainted Pokémon must never Dynamax ────────────────────
     pkmn["hp"] = max(0, pkmn.get("hp", 0))
     _dmax_fainted_set = set(bs.get("fainted1" if is_p1 else "fainted2", []))
@@ -24961,7 +24970,8 @@ def _rc_regions_kbd(battle_id: str, s: dict) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [btn("Kanto"),  btn("Johto"),  btn("Hoenn")],
         [btn("Sinnoh"), btn("Unova"),  btn("Kalos")],
-        [btn("Alola"),  btn("Galar"),  btn("Paldea")],
+        [btn("Alola"),  btn("Galar"),  btn("Hisui")],
+        [btn("Paldea")],
         [InlineKeyboardButton("Back To Settings", callback_data=f"rc_reg_back:{battle_id}")],
     ])
 
@@ -25039,10 +25049,9 @@ def _rc_battle_kbd(battle_id: str, data: dict) -> InlineKeyboardMarkup:
     # _dynamax_already_used(), which checks both flags.
     if current_pkmn and not current_pkmn.get("is_dynamaxed") and not _dynamax_already_used(data, turn_id):
         band_key = "p1_has_dynamax_band" if turn_id == data["p1_id"] else "p2_has_dynamax_band"
-        if bs.get(band_key):
+        _is_leg_myth_rc = current_pkmn.get("is_legendary", False) or current_pkmn.get("is_mythical", False)
+        if bs.get(band_key) and not _is_leg_myth_rc:
             rows.append([InlineKeyboardButton("Dynamax", callback_data=f"nc_dynamax:{battle_id}")])
-
-    draw_label  = "🤝 Draw"
     bs_draw_req = bs.get("draw_request")
     if bs_draw_req and bs_draw_req != turn_id:
         draw_label = "🤝 Accept Draw"
