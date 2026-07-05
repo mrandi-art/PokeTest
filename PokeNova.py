@@ -7037,7 +7037,7 @@ def get_battle_keyboard(user_info, user_id: int | None = None, state: dict | Non
     dynamax_used = state.get("hunt_dynamax_used", False) if state else False
     has_band = state.get("user_has_dynamax_band", False) if state else False
     if user_id and not already_dynamaxed and not dynamax_used and has_band:
-        keyboard.append([InlineKeyboardButton("🔴 Dynamax", callback_data="bdynamax")])
+        keyboard.append([InlineKeyboardButton("Dynamax", callback_data="bdynamax")])
 
     keyboard.append([
         InlineKeyboardButton("🔄 Switch", callback_data="bswitch_menu"),
@@ -8290,8 +8290,42 @@ async def bmega_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             pass
 
 
+
+async def _get_dynamax_artwork(pkmn_name: str, dex_id, is_shiny: bool) -> str | None:
+    """
+    Returns the best available artwork URL for a Dynamaxing Pokémon.
+    Tries Gigantamax form first ({name}-gmax slug via PokeAPI), then
+    falls back to the base form's official artwork.
+    """
+    # Gigantamax slug: lowercase, replace spaces with hyphens, append -gmax
+    gmax_slug = pkmn_name.lower().replace(" ", "-").replace("✨", "").strip("-") + "-gmax"
+    # Some Pokémon that canonically have Gmax forms
+    try:
+        gmax_data = await _cached_pokeapi_get(f"https://pokeapi.co/api/v2/pokemon/{gmax_slug}")
+        if gmax_data:
+            _art = gmax_data.get("sprites", {}).get("other", {}).get("official-artwork", {})
+            url = _art.get("front_shiny") if is_shiny else _art.get("front_default")
+            if url:
+                return url
+    except Exception:
+        pass
+
+    # Fallback: base form official artwork
+    try:
+        if dex_id:
+            base_data = await _cached_pokeapi_get(f"https://pokeapi.co/api/v2/pokemon/{dex_id}")
+            if base_data:
+                _art = base_data.get("sprites", {}).get("other", {}).get("official-artwork", {})
+                url = _art.get("front_shiny") if is_shiny else _art.get("front_default")
+                if url:
+                    return url
+    except Exception:
+        pass
+    return None
+
+
 async def bdynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handles the [🔴 Dynamax] button in /hunt (wild) battles.
+    """Handles the [Dynamax] button in /hunt (wild) battles.
 
     Rules:
       - Trainer must own a Dynamax Band (checked at battle start, cached in state).
@@ -8323,7 +8357,7 @@ async def bdynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await query.answer("You need a Dynamax Band to Dynamax.", show_alert=True)
         return
 
-    await query.answer(f"🔴 {user_info['name']} is Dynamaxing!")
+    await query.answer(f"{user_info['name']} is Dynamaxing!")
 
     pkmn_name = user_info.get("name", "Pokémon")
 
@@ -8362,16 +8396,8 @@ async def bdynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     # the way it does for Megas — Dynamax is a size/aura effect, not a new
     # species form — so we reuse the Pokémon's own official artwork (shiny
     # if applicable) as the closest available image via PokéAPI.
-    dynamax_art = None
-    try:
-        dex_id = user_info.get("dex_id") or user_info.get("id")
-        if dex_id:
-            _art_data = await _cached_pokeapi_get(f"https://pokeapi.co/api/v2/pokemon/{dex_id}")
-            if _art_data:
-                _art = _art_data.get("sprites", {}).get("other", {}).get("official-artwork", {})
-                dynamax_art = _art.get("front_shiny") if is_shiny else _art.get("front_default")
-    except Exception as _e:
-        logger.warning(f"[BDYNAMAX] Artwork fetch failed: {_e}")
+    dex_id = user_info.get("dex_id") or user_info.get("id")
+    dynamax_art = await _get_dynamax_artwork(pkmn_name, dex_id, is_shiny)
 
     try:
         if dynamax_art:
@@ -18649,7 +18675,7 @@ def _nc_battle_text(data: dict) -> str:
             base_name = pkmn["mega_display_name"]
         else:
             base_name = pkmn['name']
-        dynamax_tag = " 🔴" if pkmn.get("is_dynamaxed") else ""
+        dynamax_tag = " ★" if pkmn.get("is_dynamaxed") else ""
         return f"{shiny_tag}{base_name}{dynamax_tag}"
 
     def render_side(trainer_name, pkmn):
@@ -18850,7 +18876,7 @@ def _nc_battle_kbd(battle_id: str, data: dict) -> InlineKeyboardMarkup:
     if current_pkmn and not current_pkmn.get("is_dynamaxed") and not _dynamax_already_used(data, turn_id):
         band_key = "p1_has_dynamax_band" if turn_id == data["p1_id"] else "p2_has_dynamax_band"
         if bs.get(band_key):
-            rows.append([InlineKeyboardButton("🔴 Dynamax", callback_data=f"nc_dynamax:{battle_id}")])
+            rows.append([InlineKeyboardButton("Dynamax", callback_data=f"nc_dynamax:{battle_id}")])
 
     draw_label = "🤝 Draw"
     bs_draw_req = bs.get("draw_request")
@@ -19280,6 +19306,24 @@ def _nc_build_battle_image_url(data: dict) -> tuple[str, str]:
         if pkmn is None:
             return fallback
         is_shiny = bool(pkmn.get("shiny", False))
+
+        # ── Gigantamax form sprite (Dynamax with Gmax form) ────────────────────
+        if pkmn.get("is_dynamaxed"):
+            raw_name = pkmn.get("name", "")
+            gmax_slug = raw_name.lower().replace(" ", "-").replace("✨", "").strip("-") + "-gmax"
+            if back:
+                gmax_url = (
+                    f"https://play.pokemonshowdown.com/sprites/dex-back-shiny/{gmax_slug}.png"
+                    if is_shiny else
+                    f"https://play.pokemonshowdown.com/sprites/dex-back/{gmax_slug}.png"
+                )
+            else:
+                gmax_url = (
+                    f"https://play.pokemonshowdown.com/sprites/dex-shiny/{gmax_slug}.png"
+                    if is_shiny else
+                    f"https://play.pokemonshowdown.com/sprites/dex/{gmax_slug}.png"
+                )
+            return gmax_url  # renderer falls back to base sprite if Gmax slug 404s
 
         # ── Mega Evolution / Special Form priority chain ───────────────────────
         if pkmn.get("is_mega") and pkmn.get("mega_sprite_slug"):
@@ -22937,7 +22981,7 @@ async def nc_mega_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def nc_dynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """
-    Handle the [🔴 Dynamax] button in PvP battles (both /novaclash challenges
+    Handle the [Dynamax] button in PvP battles (both /novaclash challenges
     and /randomclash). Pattern: nc_dynamax:{battle_id}
 
     Rules:
@@ -23001,7 +23045,7 @@ async def nc_dynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         await query.answer("This Pokémon is already Dynamaxed.", show_alert=True)
         return
 
-    await query.answer(f"🔴 {pkmn['name']} is Dynamaxing!")
+    await query.answer(f"{pkmn['name']} is Dynamaxing!")
 
     pkmn_name = pkmn.get("name", "Pokémon")
 
@@ -23034,15 +23078,7 @@ async def nc_dynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     # new species) — reuse the Pokémon's own official artwork, shiny if
     # applicable, same fallback approach as /hunt's Dynamax announcement.
     dex_id = pkmn.get("dex_id")
-    artwork_url = None
-    try:
-        if dex_id:
-            _art_data = await _cached_pokeapi_get(f"https://pokeapi.co/api/v2/pokemon/{dex_id}")
-            if _art_data:
-                _art = _art_data.get("sprites", {}).get("other", {}).get("official-artwork", {})
-                artwork_url = _art.get("front_shiny") if is_shiny else _art.get("front_default")
-    except Exception as e:
-        logger.warning(f"[DYNAMAX] Artwork fetch failed: {e}")
+    artwork_url = await _get_dynamax_artwork(pkmn_name, dex_id, is_shiny)
 
     try:
         if artwork_url:
@@ -24604,7 +24640,7 @@ def _rc_battle_kbd(battle_id: str, data: dict) -> InlineKeyboardMarkup:
     if current_pkmn and not current_pkmn.get("is_dynamaxed") and not _dynamax_already_used(data, turn_id):
         band_key = "p1_has_dynamax_band" if turn_id == data["p1_id"] else "p2_has_dynamax_band"
         if bs.get(band_key):
-            rows.append([InlineKeyboardButton("🔴 Dynamax", callback_data=f"nc_dynamax:{battle_id}")])
+            rows.append([InlineKeyboardButton("Dynamax", callback_data=f"nc_dynamax:{battle_id}")])
 
     draw_label  = "🤝 Draw"
     bs_draw_req = bs.get("draw_request")
