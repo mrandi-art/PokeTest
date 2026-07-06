@@ -25152,6 +25152,7 @@ def _rc_battle_kbd(battle_id: str, data: dict) -> InlineKeyboardMarkup:
         _is_leg_myth_rc = current_pkmn.get("is_legendary", False) or current_pkmn.get("is_mythical", False)
         if bs.get(band_key) and not _is_leg_myth_rc:
             rows.append([InlineKeyboardButton("Dynamax", callback_data=f"nc_dynamax:{battle_id}")])
+    draw_label = "🤝 Draw"
     bs_draw_req = bs.get("draw_request")
     if bs_draw_req and bs_draw_req != turn_id:
         draw_label = "🤝 Accept Draw"
