@@ -7114,7 +7114,8 @@ async def battle_start_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 stored_moves_list = json.loads(lead_row[15]) if lead_row[15] else None
                 pokemon_db_id = lead_row[16]
 
-    wild_info = await get_pokemon_battle_info(pokemon_id, wild_lvl)
+    _wild_ivs = generate_event_ivs() if HIGH_IV_HUNT_EVENT else None
+    wild_info = await get_pokemon_battle_info(pokemon_id, wild_lvl, ivs=_wild_ivs)
     user_info = await get_pokemon_battle_info(p_id, p_lvl, ivs=p_ivs, evs=p_evs, nature=p_nature, stored_moves=stored_moves_list)
 
     if not wild_info or not user_info:
@@ -14765,7 +14766,7 @@ async def safari_throw_ball_callback(update: Update, context: ContextTypes.DEFAU
     caught = random.random() < catch_chance
 
     if caught:
-        ivs    = generate_random_ivs()
+        ivs    = generate_event_ivs() if HIGH_IV_SAFARI_EVENT else generate_random_ivs()
         nature = random.choice(list(NATURES.keys()))
         safari_is_shiny = enc.get('shiny', False)
         shiny_int = 1 if safari_is_shiny else 0
@@ -15637,6 +15638,23 @@ async def trd_cx_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 # Owner IDs — only these users can manage Head Admins
 OWNER_IDS = [7124832846, 7753964339, 5242138546]
+
+# ── High IV Events (owner-toggled) ─────────────────────────────────────────
+# When True, every Pokémon caught in that mode gets IVs with min 10 in each stat.
+HIGH_IV_HUNT_EVENT   = False
+HIGH_IV_SAFARI_EVENT = False
+
+
+def generate_event_ivs(min_iv: int = 10) -> dict:
+    """IVs with guaranteed minimum per stat — used during high-IV events."""
+    return {
+        "hp":              random.randint(min_iv, 31),
+        "attack":          random.randint(min_iv, 31),
+        "defense":         random.randint(min_iv, 31),
+        "special-attack":  random.randint(min_iv, 31),
+        "special-defense": random.randint(min_iv, 31),
+        "speed":           random.randint(min_iv, 31),
+    }
 
 
 def _leaderboard_excluded_ids() -> tuple:
@@ -29553,6 +29571,40 @@ def register_tm_handlers(application: Application) -> None:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
+async def high_iv_hunt_cmd(update, context):
+    """Toggle the High IV Hunt event (owner only)."""
+    global HIGH_IV_HUNT_EVENT
+    if update.effective_user.id not in OWNER_IDS:
+        await update.message.reply_text("❌ Owner only.")
+        return
+    HIGH_IV_HUNT_EVENT = not HIGH_IV_HUNT_EVENT
+    state = "🟢 ON" if HIGH_IV_HUNT_EVENT else "🔴 OFF"
+    await update.message.reply_text(
+        f"✅ High IV Hunt Event is now {state}\n"
+        f"Every Pokémon caught in /hunt will have at least 10 IV in each stat."
+        if HIGH_IV_HUNT_EVENT else
+        f"✅ High IV Hunt Event is now {state}\n"
+        f"Hunt IVs are back to normal."
+    )
+
+
+async def high_iv_safari_cmd(update, context):
+    """Toggle the High IV Safari event (owner only)."""
+    global HIGH_IV_SAFARI_EVENT
+    if update.effective_user.id not in OWNER_IDS:
+        await update.message.reply_text("❌ Owner only.")
+        return
+    HIGH_IV_SAFARI_EVENT = not HIGH_IV_SAFARI_EVENT
+    state = "🟢 ON" if HIGH_IV_SAFARI_EVENT else "🔴 OFF"
+    await update.message.reply_text(
+        f"✅ High IV Safari Event is now {state}\n"
+        f"Every Pokémon caught in /safari will have at least 10 IV in each stat."
+        if HIGH_IV_SAFARI_EVENT else
+        f"✅ High IV Safari Event is now {state}\n"
+        f"Safari IVs are back to normal."
+    )
+
+
 def main() -> None:
     """Run the bot."""
     init_db()
@@ -29754,7 +29806,9 @@ def main() -> None:
 
     # ── Admin Panel Handlers ───────────────────────────────────────────────────
     application.add_handler(CommandHandler("admin", admin_panel_cmd))
-    application.add_handler(CommandHandler("git_pull", git_pull_cmd))
+    application.add_handler(CommandHandler("git_pull",       git_pull_cmd))
+    application.add_handler(CommandHandler("high_iv_hunt",   high_iv_hunt_cmd))
+    application.add_handler(CommandHandler("high_iv_safari", high_iv_safari_cmd))
     application.add_handler(CallbackQueryHandler(ap_callback, pattern="^ap_"))
     # Admin panel text message handler lives in group=1 so it is evaluated
     # independently of the CPZ handler (group=0).  PTB processes each group in
