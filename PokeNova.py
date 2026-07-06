@@ -44,6 +44,7 @@ import difflib
 import time
 import uuid
 import hashlib
+import functools
 from datetime import datetime, timezone, timedelta
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, ReplyKeyboardMarkup, ReplyKeyboardRemove, InputMediaPhoto
 from telegram.ext import (
@@ -79,6 +80,15 @@ _MOVE_CACHE: dict[str, dict] = {}
 # Sprite/image bytes cache: url (str) → raw bytes.  Bounded to ~500 entries.
 _SPRITE_BYTES_CACHE: dict[str, bytes] = {}
 _SPRITE_CACHE_MAX = 500
+
+# Sprite URLs confirmed to return HTTP 404 (genuinely missing, e.g. a form
+# with no dedicated back-sprite). This is permanent — a missing file on
+# PokeAPI/Showdown's CDN never appears later — so caching it means a sprite
+# that doesn't exist stops being re-requested over the network on every
+# single battle turn before the code falls through to the artwork/placeholder
+# fallback. Never evicted (same reasoning as _POKEAPI_CACHE); cleared only
+# alongside _SPRITE_BYTES_CACHE via the admin "clear cache" action.
+_SPRITE_404_CACHE: set[str] = set()
 
 # Mega form lookup cache: (species_lower, stone_lower) → mega_info dict
 _MEGA_RESOLVE_CACHE: dict[tuple, dict | None] = {}
@@ -164,9 +174,21 @@ async def _cached_pokeapi_get(url: str) -> dict | None:
     return None
 
 async def _cached_sprite_bytes(url: str) -> bytes | None:
-    """Download sprite bytes, caching them in memory (up to _SPRITE_CACHE_MAX entries)."""
+    """Download sprite bytes, caching them in memory (up to _SPRITE_CACHE_MAX entries).
+
+    URLs that come back HTTP 404 are remembered in `_SPRITE_404_CACHE` so a
+    sprite that genuinely doesn't exist (e.g. no dedicated back/shiny sprite
+    for a given form) is never re-fetched from the network on every
+    subsequent battle turn — resolve_sprite() falls straight through to the
+    artwork/placeholder fallback instead of paying for (and waiting on) the
+    same doomed request again and again. Transient failures (timeouts,
+    connection errors, 5xx) are deliberately NOT cached here, since those
+    should still be retried on the next call.
+    """
     if url in _SPRITE_BYTES_CACHE:
         return _SPRITE_BYTES_CACHE[url]
+    if url in _SPRITE_404_CACHE:
+        return None
     try:
         session = _get_http_session()
         async with session.get(url, timeout=aiohttp.ClientTimeout(total=8)) as resp:
@@ -181,6 +203,9 @@ async def _cached_sprite_bytes(url: str) -> bytes | None:
                         pass
                 _SPRITE_BYTES_CACHE[url] = raw
                 return raw
+            if resp.status == 404:
+                _SPRITE_404_CACHE.add(url)
+                return None
     except Exception as _e:
         logger.debug(f"[CACHE] Sprite fetch failed for {url}: {_e}")
     return None
@@ -17213,6 +17238,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         _POKEAPI_CACHE.clear()
         _MOVE_CACHE.clear()
         _SPRITE_BYTES_CACHE.clear()
+        _SPRITE_404_CACHE.clear()
         _MEGA_RESOLVE_CACHE.clear()
         _MEGA_INVENTORY_CACHE.clear()
         _MEGA_BASE_STATS_CACHE.clear()
@@ -18567,6 +18593,64 @@ NC_LOSS_REWARD     = 0
 NC_FORFEIT_PENALTY = 50    # NR deducted from forfeiter
 NC_FORFEIT_REWARD  = 50    # NR awarded to opponent on forfeit
 NC_TIMEOUT_SEC     = 300   # 5 minutes inactivity
+
+# ─── Per-battle concurrency guard ─────────────────────────────────────────────
+# Every nc_*_callback handler below follows the same read → mutate → write
+# shape: _nc_load(battle_id) reads the row out of SQLite, the handler mutates
+# the in-memory dict (HP, turn, fainted lists, ...), then _nc_save(battle_id,
+# data) writes the whole row back. None of that is one atomic operation, and
+# the bot runs with concurrent_updates=True (needed elsewhere for long-running
+# handlers), so two taps on the same battle within a few hundred ms — a rapid
+# double-tap, or a stale keyboard tapped again before its edit lands — start
+# as two genuinely concurrent asyncio tasks. Both can load the state BEFORE
+# either has saved: both see the same "turn" value, both pass the turn check,
+# both compute a move/switch/etc., and whichever one calls _nc_save() LAST
+# silently overwrites the other's write (a classic lost update). This is what
+# produced both reported symptoms:
+#   • duplicate battle messages — each task independently calls
+#     _nc_update_battle_visual(), so a single logical action visibly fires
+#     the visual update twice (or more) in a row.
+#   • "It's not your turn" on a turn that really was the trainer's — the
+#     losing task's stale write can overwrite bs["turn"] back to a value
+#     that no longer matches which player actually still needs to act.
+#
+# Fix: fail-fast serialization per battle_id. A second tap that arrives while
+# the first is still being processed is always a duplicate/impatient click,
+# never a legitimate distinct action, so it's rejected immediately (with a
+# lightweight, non-alarming toast) instead of being allowed to race the
+# in-flight one. Implemented as a plain set + decorator (not asyncio.Lock)
+# because it's a deliberate reject-and-retry, not a queue: nothing should
+# pile up waiting.
+_NC_BATTLE_BUSY: set[str] = set()
+
+def _nc_serialize_battle(handler):
+    """Decorator for nc_*_callback handlers that mutate battle_state.
+
+    Extracts battle_id the same way every one of these handlers already does
+    (query.data.split(":")[1]) and rejects re-entrant calls for that
+    battle_id while a previous call on it is still in flight, instead of
+    letting them race on the same SQLite row. See module comment above.
+    """
+    @functools.wraps(handler)
+    async def _wrapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        try:
+            battle_id = query.data.split(":")[1]
+        except Exception:
+            battle_id = None
+
+        if battle_id and battle_id in _NC_BATTLE_BUSY:
+            await query.answer("Still processing your last action — one moment.", show_alert=False)
+            return
+
+        if battle_id:
+            _NC_BATTLE_BUSY.add(battle_id)
+        try:
+            await handler(update, context)
+        finally:
+            if battle_id:
+                _NC_BATTLE_BUSY.discard(battle_id)
+    return _wrapped
 
 # ─── DB helpers ───────────────────────────────────────────────────────────────
 
@@ -20561,16 +20645,28 @@ async def _nc_update_battle_visual(bot, data: dict, caption: str, reply_markup=N
     All visual operations are wrapped in try/except — a failed image update
     must never freeze the battle.
 
+    IMPORTANT — "message is not modified" is NOT a failure:
+    Telegram raises this specific BadRequest when the caption/media/markup
+    we're trying to set is byte-for-byte identical to what's already shown.
+    The message already displays what we wanted, so this is a no-op success,
+    not an error — it must never fall through to the "both edits failed"
+    recovery path below. Treating it as a real failure is what used to send
+    a brand new duplicate battle message every time two clicks (a rapid
+    double-tap, or two concurrent handler runs) raced to render the exact
+    same state: the second one would find nothing to change, get
+    "not modified" back, and — before this fix — respond by spawning a
+    fresh message instead of just leaving the existing one alone.
+
     IMPORTANT — never delete the battle message:
-    On any edit failure (e.g. Telegram's "message not modified", "message
-    can't be edited", "message deleted", "invalid message", etc.) this
-    function sends a replacement message BEFORE ever touching the old one,
-    and the old message is never deleted. Deleting the old message first and
-    only then attempting to send a replacement is what used to make the
-    battle UI disappear completely whenever that replacement send failed.
-    If the new message send also fails, `data["message_id"]` is simply left
-    pointing at the old (still-existing) message, so the battle always has
-    a real, visible message to keep editing on the next turn.
+    On any GENUINE edit failure (message can't be edited, message deleted,
+    invalid message, etc.) this function sends a replacement message BEFORE
+    ever touching the old one, and the old message is never deleted.
+    Deleting the old message first and only then attempting to send a
+    replacement is what used to make the battle UI disappear completely
+    whenever that replacement send failed. If the new message send also
+    fails, `data["message_id"]` is simply left pointing at the old
+    (still-existing) message, so the battle always has a real, visible
+    message to keep editing on the next turn.
 
     PTB Compatibility
     ─────────────────
@@ -20580,6 +20676,12 @@ async def _nc_update_battle_visual(bot, data: dict, caption: str, reply_markup=N
     import io as _io
     import traceback
     from telegram import InputMediaPhoto
+
+    def _is_not_modified(exc: Exception) -> bool:
+        """True only for Telegram's harmless 'message is not modified' error
+        — see the docstring note above for why this must never be treated
+        the same as a genuine edit failure."""
+        return "not modified" in str(exc).lower()
 
     chat_id    = data.get("chat_id")
     message_id = data.get("message_id")
@@ -20711,6 +20813,12 @@ async def _nc_update_battle_visual(bot, data: dict, caption: str, reply_markup=N
                 )
                 return
             except Exception as e:
+                if _is_not_modified(e):
+                    logger.info(
+                        f"[NOVACLASH] chat_id={chat_id} message_id={message_id} "
+                        f"message_type=photo | edit_media=no-op (message already up to date)"
+                    )
+                    return
                 logger.warning(
                     f"[NOVACLASH] chat_id={chat_id} message_id={message_id} "
                     f"message_type=photo | edit_media=failed: {e}\n{traceback.format_exc()}"
@@ -20732,6 +20840,12 @@ async def _nc_update_battle_visual(bot, data: dict, caption: str, reply_markup=N
             )
             return
         except Exception as e:
+            if _is_not_modified(e):
+                logger.info(
+                    f"[NOVACLASH] chat_id={chat_id} message_id={message_id} "
+                    f"message_type=photo | edit_caption=no-op (message already up to date)"
+                )
+                return
             logger.warning(
                 f"[NOVACLASH] chat_id={chat_id} message_id={message_id} "
                 f"message_type=photo | edit_caption=failed: {e}\n{traceback.format_exc()}"
@@ -20811,6 +20925,12 @@ async def _nc_update_battle_visual(bot, data: dict, caption: str, reply_markup=N
             f"message_type=text | edit_text=success"
         )
     except Exception as e:
+        if _is_not_modified(e):
+            logger.info(
+                f"[NOVACLASH] chat_id={chat_id} message_id={message_id} "
+                f"message_type=text | edit_text=no-op (message already up to date)"
+            )
+            return
         logger.error(
             f"[NOVACLASH] chat_id={chat_id} message_id={message_id} "
             f"message_type=text | edit_text=failed: {e}\n{traceback.format_exc()}"
@@ -22854,6 +22974,7 @@ async def _nc_start_battle(context, battle_id: str) -> None:
 
 # ─── Move callback ─────────────────────────────────────────────────────────────
 
+@_nc_serialize_battle
 async def nc_move_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     user  = query.from_user
@@ -23151,6 +23272,7 @@ async def nc_move_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 # ─── Switch callbacks ──────────────────────────────────────────────────────────
 
+@_nc_serialize_battle
 async def nc_switch_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query     = update.callback_query
     user      = query.from_user
@@ -23177,6 +23299,7 @@ async def nc_switch_menu_callback(update: Update, context: ContextTypes.DEFAULT_
     await _nc_update_battle_visual(context.bot, data, sw_caption, reply_markup=sw_kbd)
     _nc_save(battle_id, data)
 
+@_nc_serialize_battle
 async def nc_switchback_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query     = update.callback_query
     user      = query.from_user
@@ -23195,6 +23318,7 @@ async def nc_switchback_callback(update: Update, context: ContextTypes.DEFAULT_T
 
 # ─── Mega Evolution callback ───────────────────────────────────────────────────
 
+@_nc_serialize_battle
 async def nc_mega_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """
     Handle the [⚡ Mega Evolve] / [⚡ Mega X] / [⚡ Mega Y] button press.
@@ -23484,6 +23608,7 @@ async def nc_mega_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 # ─── Dynamax callback (shared by NovaClash and RandomClash) ────────────────────
 
+@_nc_serialize_battle
 async def nc_dynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """
     Handle the [Dynamax] button in PvP battles (both /novaclash challenges
@@ -23633,6 +23758,7 @@ async def nc_dynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 # ─── Special Form Transformation callback (Origin / Crowned / Rider) ───────────
 
+@_nc_serialize_battle
 async def nc_special_transform_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """
     Handle [🌀 Origin Form] / [👑 Crowned Form] / [🐴 Ice Rider] / [🐴 Shadow Rider]
@@ -23808,6 +23934,7 @@ async def nc_special_transform_callback(update: Update, context: ContextTypes.DE
 
 # ─── End Special Form Transformation callback ──────────────────────────────────
 
+@_nc_serialize_battle
 async def nc_switch_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Execute a switch (voluntary or forced-after-faint)."""
     query     = update.callback_query
@@ -23967,6 +24094,7 @@ async def nc_viewteam_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 # ─── Draw system ───────────────────────────────────────────────────────────────
 
+@_nc_serialize_battle
 async def nc_draw_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query     = update.callback_query
     user      = query.from_user
@@ -24018,6 +24146,7 @@ async def nc_draw_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 # ─── Forfeit system ────────────────────────────────────────────────────────────
 
+@_nc_serialize_battle
 async def nc_forfeit_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query     = update.callback_query
     user      = query.from_user
@@ -24045,6 +24174,7 @@ async def nc_forfeit_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     await _nc_update_battle_visual(context.bot, data, forfeit_caption, reply_markup=kbd)
     _nc_save(battle_id, data)
 
+@_nc_serialize_battle
 async def nc_forfeit_yes_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query     = update.callback_query
     user      = query.from_user
@@ -24061,6 +24191,7 @@ async def nc_forfeit_yes_callback(update: Update, context: ContextTypes.DEFAULT_
     winner_id = data["p2_id"] if user.id == data["p1_id"] else data["p1_id"]
     await _nc_end_battle(query, context, battle_id, winner_id=winner_id, forfeit=True, forfeiter_id=user.id)
 
+@_nc_serialize_battle
 async def nc_forfeit_no_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query     = update.callback_query
     user      = query.from_user
