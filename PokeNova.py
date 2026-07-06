@@ -29793,7 +29793,13 @@ def main() -> None:
     # ── Startup migration: remove status/0-power moves from existing Pokémon ──
     asyncio.run(_migrate_invalid_moves())
 
-    application = Application.builder().token(BOT_TOKEN).post_init(setup_commands).build()
+    # concurrent_updates=True is required so a long-running handler (e.g. the
+    # up-to-120s RandomClash draft) doesn't block every other update. By
+    # default PTB processes updates ONE AT A TIME even though the code is
+    # async — a slow RandomClash draft would freeze the whole bot (delayed
+    # replies, "Query is too old" errors on other users' button presses)
+    # until it finished. This lets independent updates run concurrently.
+    application = Application.builder().token(BOT_TOKEN).concurrent_updates(True).post_init(setup_commands).build()
 
     # ── GLOBAL BAN GUARD ─────────────────────────────────────────────────────
     # Registered in group=-1 so it runs BEFORE every other handler in every
