@@ -29162,8 +29162,8 @@ async def tm_learn_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 # clickable trainer link, and — per spec — still credits the now-banned
 # trainer with the bonus NovaRupees/Ultra Balls reward.
 
-CAPTCHA_MIN_HUNTS = 95
-CAPTCHA_MAX_HUNTS = 100
+CAPTCHA_MIN_HUNTS = 45
+CAPTCHA_MAX_HUNTS = 50
 CAPTCHA_MAX_ATTEMPTS = 3
 CAPTCHA_TIMEOUT_SECONDS = 180  # 3 minutes
 CAPTCHA_POLICE_CHAT_ID = -1003603924513
@@ -29324,7 +29324,8 @@ async def _captcha_build_composite(reference_id: int, candidate_ids: list) -> "b
     try:
         from PIL import Image, ImageDraw, ImageFont
         import io as _io
-    except ImportError:
+    except ImportError as e:
+        logger.error(f"[CAPTCHA] Pillow (PIL) unavailable, cannot build composite image: {e}")
         return None
 
     def _load_font(size: int):
@@ -29344,20 +29345,24 @@ async def _captcha_build_composite(reference_id: int, candidate_ids: list) -> "b
     async def _fetch(pid: int):
         raw = await _cached_sprite_bytes(normal_sprite_url(pid))
         if not raw:
+            logger.warning(f"[CAPTCHA] Sprite download failed for dex id {pid} (no bytes returned)")
             return None
         try:
             return Image.open(_io.BytesIO(raw)).convert("RGBA")
-        except Exception:
+        except Exception as e:
+            logger.warning(f"[CAPTCHA] Sprite decode failed for dex id {pid}: {e}")
             return None
 
     try:
         ref_img = await _fetch(reference_id)
         if ref_img is None:
+            logger.warning(f"[CAPTCHA] Aborting composite: reference sprite {reference_id} unavailable")
             return None
         candidate_imgs = []
         for pid in candidate_ids:
             img = ref_img if pid == reference_id else await _fetch(pid)
             if img is None:
+                logger.warning(f"[CAPTCHA] Aborting composite: candidate sprite {pid} unavailable")
                 return None
             candidate_imgs.append(img)
 
@@ -29443,14 +29448,32 @@ async def _captcha_start(user_id: int, context: ContextTypes.DEFAULT_TYPE, chat_
     """Roll a fresh CAPTCHA challenge, persist it, and send the verification
     message with 6 numbered answer buttons to the trainer's chat."""
     pool = _captcha_id_pool()
-    reference_id = random.choice(pool)
-    decoy_pool = [pid for pid in pool if pid != reference_id]
-    decoys = random.sample(decoy_pool, min(5, len(decoy_pool)))
-    slots = decoys + [reference_id]
-    random.shuffle(slots)
-    correct_slot = slots.index(reference_id) + 1  # 1-based
 
-    image_bytes = await _captcha_build_composite(reference_id, slots)
+    # A single flaky sprite fetch (transient timeout, rate-limit, decode
+    # error) used to kill the ENTIRE composite silently — the trainer would
+    # always land on the text-only fallback with no way to tell why. Retry
+    # a few times with a fresh random reference/decoy draw before actually
+    # falling back to text, so one bad sprite doesn't take down the image.
+    CAPTCHA_BUILD_ATTEMPTS = 3
+    reference_id = None
+    slots: list[int] = []
+    correct_slot = 0
+    image_bytes = None
+    for _attempt in range(1, CAPTCHA_BUILD_ATTEMPTS + 1):
+        reference_id = random.choice(pool)
+        decoy_pool = [pid for pid in pool if pid != reference_id]
+        decoys = random.sample(decoy_pool, min(5, len(decoy_pool)))
+        slots = decoys + [reference_id]
+        random.shuffle(slots)
+        correct_slot = slots.index(reference_id) + 1  # 1-based
+
+        image_bytes = await _captcha_build_composite(reference_id, slots)
+        if image_bytes:
+            break
+        logger.warning(
+            f"[CAPTCHA] Composite build attempt {_attempt}/{CAPTCHA_BUILD_ATTEMPTS} "
+            f"failed for user={user_id} (reference={reference_id}); retrying with a fresh draw"
+        )
 
     _captcha_set_state(
         user_id,
