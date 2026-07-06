@@ -103,6 +103,18 @@ def _get_http_session() -> aiohttp.ClientSession:
         _SHARED_HTTP_SESSION = aiohttp.ClientSession()
     return _SHARED_HTTP_SESSION
 
+# Cap the number of PokéAPI requests in flight at once across the ENTIRE bot.
+# RandomClash drafts two 6-Pokémon teams concurrently, /hunt and /challenge
+# hit the same API, and every Pokémon needs several calls (pokemon, species,
+# evolution-chain, up to 4 moves). With no cap, a couple of simultaneous
+# battles/hunts can easily fire 50-100+ concurrent requests at pokeapi.co,
+# which trips PokeAPI's rate limiter (HTTP 429) for everyone at once — this
+# is what turns an isolated slow pick into a fully empty team and the
+# generic "Battle initialisation failed" abort.
+_POKEAPI_CONCURRENCY_LIMIT = 10
+_POKEAPI_SEMAPHORE = asyncio.Semaphore(_POKEAPI_CONCURRENCY_LIMIT)
+
+
 async def _cached_pokeapi_get(url: str) -> dict | None:
     """Fetch a PokéAPI URL, caching the result permanently after first fetch.
 
@@ -112,24 +124,43 @@ async def _cached_pokeapi_get(url: str) -> dict | None:
     persistent on-disk cache (`_pokeapi_cache_persist`) so it survives bot
     restarts. No other function in this file should open its own
     `session.get(...)` to pokeapi.co — everything routes through here.
+
+    Retries with exponential backoff and honors HTTP 429 (rate limit) by
+    waiting for the server-provided `Retry-After` header when present,
+    instead of hammering PokeAPI again immediately.
     """
     if url in _POKEAPI_CACHE:
         return _POKEAPI_CACHE[url]
     session = _get_http_session()
     last_err = None
-    for attempt in range(2):  # try once, retry once on timeout/transient failure
-        try:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=8)) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    _POKEAPI_CACHE[url] = data
-                    _pokeapi_cache_persist(url, data)
-                    return data
-                last_err = f"status {resp.status}"
-        except Exception as _e:
-            last_err = str(_e)
-        await asyncio.sleep(0.5)
-    logger.debug(f"[CACHE] PokéAPI fetch failed for {url} after retries: {last_err}")
+    max_attempts = 4
+    backoff = 0.5
+    async with _POKEAPI_SEMAPHORE:
+        for attempt in range(max_attempts):
+            try:
+                async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        _POKEAPI_CACHE[url] = data
+                        _pokeapi_cache_persist(url, data)
+                        return data
+                    if resp.status == 429:
+                        retry_after = resp.headers.get("Retry-After")
+                        try:
+                            wait_s = float(retry_after) if retry_after else backoff
+                        except ValueError:
+                            wait_s = backoff
+                        last_err = "status 429 (rate limited)"
+                        await asyncio.sleep(min(wait_s, 8.0))
+                        backoff *= 2
+                        continue
+                    last_err = f"status {resp.status}"
+            except Exception as _e:
+                last_err = str(_e)
+            if attempt < max_attempts - 1:
+                await asyncio.sleep(backoff)
+                backoff *= 2
+    logger.debug(f"[CACHE] PokéAPI fetch failed for {url} after {max_attempts} attempts: {last_err}")
     return None
 
 async def _cached_sprite_bytes(url: str) -> bytes | None:
