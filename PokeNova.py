@@ -20420,54 +20420,64 @@ async def _nc_build_composite_image(data: dict) -> bytes | None:
     # (seed = battle_id hash + turn_num so it changes each turn)
     _seed_str  = str(data.get("battle_id", "")) + str(bs.get("turn_num", 0))
     _seed_int  = int(hashlib.md5(_seed_str.encode()).hexdigest(), 16) % (2**31)
-    rng        = random.Random(_seed_int)
 
-    # ── 1. Fresh canvas ───────────────────────────────────────────────────────
-    # Use the background's original dimensions — never crop, never zoom.
-    # All subsequent percentage-based sprite positions automatically scale
-    # to the real canvas size derived here.
-    CANVAS_W, CANVAS_H = bg_img.size
-    canvas = bg_img.convert("RGBA")
+    # ── CPU-bound compositing (resize/paste/PNG-encode) runs in a worker
+    # thread via asyncio.to_thread — this used to run inline on the event
+    # loop and, since it happens on EVERY move/turn, would briefly freeze
+    # the whole bot (all chats, all battles) for however long PIL took to
+    # resize + paste + encode the frame. Network fetches above stay on the
+    # event loop as before; only the pure-CPU part below is offloaded.
+    def _compose() -> bytes:
+        rng = random.Random(_seed_int)
 
-    # ── 2. Weather overlay — BEHIND sprites ──────────────────────────────────
-    if active_weather:
-        _nc_draw_weather_overlay(canvas, active_weather, rng, CANVAS_W, CANVAS_H, "behind")
+        # ── 1. Fresh canvas ───────────────────────────────────────────────
+        # Use the background's original dimensions — never crop, never zoom.
+        # All subsequent percentage-based sprite positions automatically
+        # scale to the real canvas size derived here.
+        canvas_w, canvas_h = bg_img.size
+        canvas = bg_img.convert("RGBA")
 
-    # ── 3. Sprite paste helpers ───────────────────────────────────────────────
-    def paste_back(sprite: "Image.Image") -> None:
-        ow, oh = sprite.size
-        nw = max(1, int(ow * BACK_SCALE_FACTOR))
-        nh = max(1, int(oh * BACK_SCALE_FACTOR))
-        sprite = sprite.resize((nw, nh), Image.LANCZOS)
-        x = int(CANVAS_W * 0.05)
-        y = int(CANVAS_H * 0.88) - nh + 25   # shifted 25 px down
-        canvas.paste(sprite, (x, y), sprite)
+        # ── 2. Weather overlay — BEHIND sprites ────────────────────────────
+        if active_weather:
+            _nc_draw_weather_overlay(canvas, active_weather, rng, canvas_w, canvas_h, "behind")
 
-    def paste_front(sprite: "Image.Image") -> None:
-        ow, oh = sprite.size
-        nw = max(1, int(ow * FRONT_SCALE_FACTOR))
-        nh = max(1, int(oh * FRONT_SCALE_FACTOR))
-        sprite = sprite.resize((nw, nh), Image.LANCZOS)
-        x = int(CANVAS_W * 0.65)
-        y = int(CANVAS_H * 0.15) - 25        # shifted 25 px up
-        canvas.paste(sprite, (x, y), sprite)
+        # ── 3. Sprite paste helpers ─────────────────────────────────────────
+        def paste_back(sprite: "Image.Image") -> None:
+            ow, oh = sprite.size
+            nw = max(1, int(ow * BACK_SCALE_FACTOR))
+            nh = max(1, int(oh * BACK_SCALE_FACTOR))
+            sprite_r = sprite.resize((nw, nh), Image.LANCZOS)
+            x = int(canvas_w * 0.05)
+            y = int(canvas_h * 0.88) - nh + 25   # shifted 25 px down
+            canvas.paste(sprite_r, (x, y), sprite_r)
 
-    if back_img  is not None:
-        paste_back(back_img)
-    if front_img is not None:
-        paste_front(front_img)
+        def paste_front(sprite: "Image.Image") -> None:
+            ow, oh = sprite.size
+            nw = max(1, int(ow * FRONT_SCALE_FACTOR))
+            nh = max(1, int(oh * FRONT_SCALE_FACTOR))
+            sprite_r = sprite.resize((nw, nh), Image.LANCZOS)
+            x = int(canvas_w * 0.65)
+            y = int(canvas_h * 0.15) - 25        # shifted 25 px up
+            canvas.paste(sprite_r, (x, y), sprite_r)
 
-    # ── 4. Weather overlay — FRONT sprites (sparse, low opacity) ─────────────
-    if active_weather:
-        # Re-seed with a slight offset so front layer differs from behind layer
-        rng2 = random.Random(_seed_int ^ 0xDEAD_BEEF)
-        _nc_draw_weather_overlay(canvas, active_weather, rng2, CANVAS_W, CANVAS_H, "front")
+        if back_img  is not None:
+            paste_back(back_img)
+        if front_img is not None:
+            paste_front(front_img)
 
-    # ── 5. Export ─────────────────────────────────────────────────────────────
-    buf = _io.BytesIO()
-    canvas.save(buf, format="PNG")
-    buf.seek(0)
-    return buf.read()
+        # ── 4. Weather overlay — FRONT sprites (sparse, low opacity) ───────
+        if active_weather:
+            # Re-seed with a slight offset so front layer differs from behind layer
+            rng2 = random.Random(_seed_int ^ 0xDEAD_BEEF)
+            _nc_draw_weather_overlay(canvas, active_weather, rng2, canvas_w, canvas_h, "front")
+
+        # ── 5. Export ───────────────────────────────────────────────────────
+        buf = _io.BytesIO()
+        canvas.save(buf, format="PNG")
+        buf.seek(0)
+        return buf.read()
+
+    return await asyncio.to_thread(_compose)
 
 
 async def _nc_update_battle_visual(bot, data: dict, caption: str, reply_markup=None) -> None:
@@ -24877,11 +24887,10 @@ async def _rc_draft_random_team(size: int, mode: str, regions: list) -> list:
             logger.warning(f"[RANDOMCLASH] Draft failed for {lookup}: {exc}")
             return None
 
-    while len(team) < size and attempts < max_attempts:
-        attempts += 1
+    async def _pick_one():
         (dex_id, slug, is_restricted) = random.choice(pool)
         try:
-            entry = await asyncio.wait_for(
+            return await asyncio.wait_for(
                 _draft_one_pokemon(dex_id, slug, is_restricted),
                 timeout=_PER_PICK_TIMEOUT,
             )
@@ -24890,15 +24899,26 @@ async def _rc_draft_random_team(size: int, mode: str, regions: list) -> list:
                 f"[RANDOMCLASH] per-pick timeout ({_PER_PICK_TIMEOUT}s) for "
                 f"dex_id={dex_id} slug={slug} — skipping pick"
             )
-            entry = None
+            return None
         except Exception as exc:
             logger.warning(
                 f"[RANDOMCLASH] per-pick error for dex_id={dex_id} slug={slug}: {exc}"
             )
-            entry = None
+            return None
 
-        if entry is not None:
-            team.append(entry)
+    # ── Draft picks in concurrent batches instead of one at a time ─────────────
+    # The old version awaited each of the `size` (usually 6) picks sequentially,
+    # so a full team took roughly 6x a single pick's latency even though picks
+    # are completely independent of each other. Firing a batch of picks
+    # concurrently (still bounded by the module-level PokeAPI semaphore, so
+    # this doesn't flood the API any harder) cuts total draft time roughly to
+    # that of a single pick, plus a little for any re-drafts of failed slots.
+    while len(team) < size and attempts < max_attempts:
+        needed         = size - len(team)
+        batch_size     = min(needed, max_attempts - attempts)
+        attempts      += batch_size
+        results        = await asyncio.gather(*[_pick_one() for _ in range(batch_size)])
+        team.extend(entry for entry in results if entry is not None)
 
     return team
 
