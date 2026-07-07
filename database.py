@@ -54,6 +54,27 @@ import psycopg2
 import psycopg2.extensions
 import psycopg2.pool
 
+# Auto-load a .env file sitting next to this file (or in the working dir),
+# so you can just create one file on your server instead of exporting vars.
+def _load_dotenv():
+    for candidate in (
+        os.path.join(os.path.dirname(__file__), ".env"),
+        os.path.join(os.getcwd(), ".env"),
+    ):
+        if os.path.isfile(candidate):
+            with open(candidate) as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    key, _, val = line.partition("=")
+                    key = key.strip()
+                    val = val.strip().strip("'\"")
+                    os.environ.setdefault(key, val)
+            break
+
+_load_dotenv()
+
 DATABASE_URL = os.environ.get("DATABASE_URL") or os.environ.get("POKENOVA_DATABASE_URL")
 
 if not DATABASE_URL:
