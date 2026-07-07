@@ -1,6 +1,6 @@
 import logging
 import re
-import sqlite3
+import database as sqlite3
 import asyncio
 import aiohttp
 import os
