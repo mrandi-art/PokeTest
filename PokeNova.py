@@ -2949,6 +2949,23 @@ def init_db():
         except sqlite3.OperationalError:
             pass
 
+    # ── Trainer Card — registration timestamp ("Started On:") ────────────────
+    # Stamped for real at the true moment of registration (the INSERT OR
+    # REPLACE INTO users in choose_starter()). Trainers who registered
+    # before this column existed have no recorded join date anywhere in the
+    # database, so as a one-time backfill they're stamped with "now" the
+    # first time the bot starts after this migration — after that their
+    # joined_at is non-zero, so this UPDATE becomes a no-op for them on
+    # every later startup, and never overwrites a real registration date.
+    try:
+        cursor_trainers.execute("ALTER TABLE users ADD COLUMN joined_at INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    cursor_trainers.execute(
+        "UPDATE users SET joined_at = ? WHERE joined_at IS NULL OR joined_at = 0",
+        (int(time.time()),)
+    )
+
     # ── Performance indexes (CREATE IF NOT EXISTS is idempotent) ─────────────
     _perf_indexes = [
         # Most-queried user_pokemon columns
@@ -6140,11 +6157,11 @@ async def choose_starter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         """
         INSERT OR REPLACE INTO users
         (user_id, username, trainer_name, starter, starter_level, pokeballs, greatballs, ultraballs,
-         nova_rupee, beginner_crate, exp, candy, vitamin, boost, berry, active_pokemon_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         nova_rupee, beginner_crate, exp, candy, vitamin, boost, berry, active_pokemon_id, joined_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (user.id, user.username, trainer_name, starter_choice.capitalize(), 30,
-         10, 5, 3, 200, 1, 0, 0, 0, 0, 0, new_pokemon_id)
+         10, 5, 3, 200, 1, 0, 0, 0, 0, 0, new_pokemon_id, int(time.time()))
     )
     conn.commit()
     conn.close()
@@ -21284,16 +21301,16 @@ async def topexp_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 # trainer sprite, and the six POKÉMON: boxes get the active squad's front/
 # shiny sprites (or are left completely blank for empty slots).
 #
-# The template ships with 6 label boxes but the stats spec calls for 8
-# values, so REGION: and Started On: (the two boxes without a 1:1 stat of
-# their own) carry the two stats that would otherwise have nowhere to go;
-# every other box's label matches its value directly:
+# The template ships with 6 label boxes; each one now shows exactly what
+# its label says (a real Trainer Card, not a stats dashboard) — the
+# RandomClash-specific breakdown and User ID don't get a dedicated box, but
+# both remain in the caption text sent alongside the image:
 #   NAME:        Trainer Name
 #   RANK:        Trainer Rank
 #   PokéDex:     National Pokédex (owned/total)
-#   REGION:      User ID
+#   REGION:      Current region (updated by /travel)
 #   WIN RATE:    Overall Win Rate + Total Wins
-#   Started On:  RandomClash Wins + RandomClash Win Rate
+#   Started On:  Registration date (D/M/YY), stamped once at /start
 #
 # All coordinates below were measured directly from the 1276x832 template
 # image (label box bands, the character panel border, and the 3x2 POKÉMON
@@ -21458,15 +21475,28 @@ def _tc_draw_value(draw, text: str, x: int, box_top: int, box_bottom: int,
 
 
 def _tc_center_paste(canvas, sprite, box: tuple, pad: int = 10) -> None:
-    """Resizes *sprite* proportionally (high-quality LANCZOS) to fit within
-    *box* minus padding, then alpha-composites it centered — preserving
-    transparency instead of pasting an opaque rectangle."""
+    """Auto-crops *sprite* to its actual opaque content first — stripping any
+    transparent margin baked into the source PNG's canvas (Showdown trainer
+    sprites and some Pokémon sprites ship with a lot of empty space around a
+    much smaller subject, which otherwise renders tiny and off-center no
+    matter how the box is padded) — then scales the cropped content
+    proportionally (high-quality LANCZOS) to fill as much of *box* minus
+    padding as possible, enlarging small sprites as well as shrinking large
+    ones (Pillow's .thumbnail() only ever shrinks, which was the reason a
+    small sprite used to stay small even inside a much bigger box), and
+    alpha-composites it centered. Preserves transparency throughout."""
     from PIL import Image
     x0, y0, x1, y1 = box
+    s = sprite if sprite.mode == "RGBA" else sprite.convert("RGBA")
+    content_bbox = s.getchannel("A").getbbox()
+    s = s.crop(content_bbox) if content_bbox else s.copy()
     max_w = max(1, (x1 - x0) - pad * 2)
     max_h = max(1, (y1 - y0) - pad * 2)
-    s = sprite.copy()
-    s.thumbnail((max_w, max_h), Image.LANCZOS)
+    scale = min(max_w / s.width, max_h / s.height)
+    new_w = max(1, round(s.width * scale))
+    new_h = max(1, round(s.height * scale))
+    if (new_w, new_h) != s.size:
+        s = s.resize((new_w, new_h), Image.LANCZOS)
     px = x0 + (x1 - x0 - s.width) // 2
     py = y0 + (y1 - y0 - s.height) // 2
     canvas.alpha_composite(s, (px, py))
@@ -21505,8 +21535,8 @@ async def build_trainer_card_image(
     rank_name: str,
     owned_species: int,
     total_species: int,
-    randomclash_wins: int,
-    randomclash_win_rate: int,
+    current_region: str,
+    started_on: str,
     total_wins: int,
     overall_win_rate: int,
     team_slots: list,
@@ -21551,20 +21581,20 @@ async def build_trainer_card_image(
     _tc_draw_value(draw, f"{owned_species:,}/{total_species:,}", _TC_VALUE_X, top, bot, 24, value_w, fill=WHITE)
 
     top, bot = _TC_LABEL_BOXES["region"]
-    _tc_draw_value(draw, f"#{user_id}", _TC_VALUE_X, top, bot, 24, value_w, fill=WHITE)
+    _tc_draw_value(draw, str(current_region), _TC_VALUE_X, top, bot, 24, value_w, fill=WHITE)
 
     top, bot = _TC_LABEL_BOXES["winrate"]
     _tc_draw_value(draw, f"{overall_win_rate}% ({total_wins:,} Wins)", _TC_VALUE_X, top, bot, 22, value_w, fill=WHITE)
 
     top, bot = _TC_LABEL_BOXES["startedon"]
-    _tc_draw_value(draw, f"{randomclash_wins:,} Wins ({randomclash_win_rate}%)", _TC_VALUE_X, top, bot, 22, value_w, fill=WHITE)
+    _tc_draw_value(draw, str(started_on), _TC_VALUE_X, top, bot, 24, value_w, fill=WHITE)
 
     # ── Ash sprite (character panel, left side) ─────────────────────────────
     ash_bytes = await _cached_sprite_bytes(_TC_ASH_SPRITE_URL)
     if ash_bytes:
         try:
             ash_img = Image.open(_io.BytesIO(ash_bytes)).convert("RGBA")
-            _tc_center_paste(canvas, ash_img, _TC_CHAR_BOX, pad=6)
+            _tc_center_paste(canvas, ash_img, _TC_CHAR_BOX, pad=4)
         except Exception as e:
             logger.warning(f"[TrainerCard] Could not decode Ash sprite: {e}")
 
@@ -21600,7 +21630,8 @@ async def mystats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     cursor.execute(
         "SELECT trainer_name, COALESCE(trainer_exp, 0), "
         "COALESCE(challenge_wins, 0), COALESCE(challenge_battles, 0), "
-        "COALESCE(randomclash_wins, 0), COALESCE(randomclash_battles, 0) "
+        "COALESCE(randomclash_wins, 0), COALESCE(randomclash_battles, 0), "
+        "COALESCE(current_region, 'Kanto'), COALESCE(joined_at, 0) "
         "FROM users WHERE user_id = ?",
         (user.id,)
     )
@@ -21618,7 +21649,7 @@ async def mystats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     (trainer_name, trainer_exp, challenge_wins, challenge_battles,
-     randomclash_wins, randomclash_battles) = row
+     randomclash_wins, randomclash_battles, current_region, joined_at_ts) = row
 
     trainer_name  = trainer_name or user.first_name
     owned_species = dex_row[0] if dex_row else 0
@@ -21633,6 +21664,13 @@ async def mystats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     overall_win_rate = (
         round((challenge_wins / challenge_battles) * 100) if challenge_battles > 0 else 0
     )
+
+    # "Started On:" -- registration date as D/M/YY (e.g. 7/7/26)
+    if joined_at_ts:
+        _joined_dt = datetime.fromtimestamp(joined_at_ts)
+        started_on = f"{_joined_dt.day}/{_joined_dt.month}/{_joined_dt.strftime('%y')}"
+    else:
+        started_on = "Unknown"
 
     text = (
         "💠 <b><u>Trainer Status</u></b> :\n\n"
@@ -21658,8 +21696,8 @@ async def mystats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             rank_name=rank_name,
             owned_species=owned_species,
             total_species=TOTAL_SPECIES,
-            randomclash_wins=randomclash_wins,
-            randomclash_win_rate=randomclash_win_rate,
+            current_region=current_region,
+            started_on=started_on,
             total_wins=challenge_wins,
             overall_win_rate=overall_win_rate,
             team_slots=team_slots,
