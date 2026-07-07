@@ -1845,9 +1845,9 @@ def _camp_build_selection_keyboard(rows: list, page: int, pokemon_name: str) -> 
         keyboard.append(row_buttons)
     nav = []
     if page > 1:
-        nav.append(InlineKeyboardButton("⬅️", callback_data=f"camp_page:{pokemon_name}:{page-1}"))
+        nav.append(InlineKeyboardButton("Prev", callback_data=f"camp_page:{pokemon_name}:{page-1}"))
     if page < total_pages:
-        nav.append(InlineKeyboardButton("➡️", callback_data=f"camp_page:{pokemon_name}:{page+1}"))
+        nav.append(InlineKeyboardButton("Next", callback_data=f"camp_page:{pokemon_name}:{page+1}"))
     if nav:
         keyboard.append(nav)
     return InlineKeyboardMarkup(keyboard)
@@ -1872,7 +1872,7 @@ async def camp_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     chat = update.effective_chat
     if chat.type != "private":
-        _dm_kbd = InlineKeyboardMarkup([[InlineKeyboardButton("📩 Open Bot DM", url="https://t.me/PokeNova_Bot")]])
+        _dm_kbd = InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot DM", url="https://t.me/PokeNova_Bot")]])
         await update.message.reply_text("❌ This command only works in private chat.", reply_markup=_dm_kbd)
         return
 
@@ -2062,7 +2062,7 @@ async def camp_yes_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 async def leavecamp(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     if update.effective_chat.type != "private":
-        _dm_kbd = InlineKeyboardMarkup([[InlineKeyboardButton("📩 Open Bot DM", url="https://t.me/PokeNova_Bot")]])
+        _dm_kbd = InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot DM", url="https://t.me/PokeNova_Bot")]])
         await update.message.reply_text("❌ This command only works in private chat.", reply_markup=_dm_kbd)
         return
     data = _camp_get_user_active(user.id)
@@ -4417,8 +4417,8 @@ async def _execute_release_ask(query_or_msg, context, user_id: int, pkmn_db_id: 
 
     text = f"⚠️ Are you sure you want to release your {pkmn_display}?\nThis action <b>cannot</b> be undone."
     kbd = [[
-        InlineKeyboardButton("✅ Yes", callback_data=f"release_confirm_{pkmn_db_id}"),
-        InlineKeyboardButton("❌ No",  callback_data=f"release_cancel_{pkmn_db_id}")
+        InlineKeyboardButton("Yes", callback_data=f"release_confirm_{pkmn_db_id}"),
+        InlineKeyboardButton("No",  callback_data=f"release_cancel_{pkmn_db_id}")
     ]]
     await _send(text, reply_markup=InlineKeyboardMarkup(kbd), parse_mode="HTML")
 
@@ -4479,7 +4479,7 @@ async def _execute_squad_add(query_or_msg, context, user_id: int, pkmn_db_id: in
 async def use_boost(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Manual boost selection: /boost <pokemon_name>"""
     if update.effective_chat.type != "private":
-        _dm_kbd = InlineKeyboardMarkup([[InlineKeyboardButton("📩 Open Bot DM", url="https://t.me/PokeNova_Bot")]])
+        _dm_kbd = InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot DM", url="https://t.me/PokeNova_Bot")]])
         await update.message.reply_text("❌ This command only works in private chat.", reply_markup=_dm_kbd)
         return
     user = update.effective_user
@@ -4633,7 +4633,7 @@ async def boost_stat_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def use_vitamin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Manual vitamin selection: /vitamin <pokemon_name>"""
     if update.effective_chat.type != "private":
-        _dm_kbd = InlineKeyboardMarkup([[InlineKeyboardButton("📩 Open Bot DM", url="https://t.me/PokeNova_Bot")]])
+        _dm_kbd = InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot DM", url="https://t.me/PokeNova_Bot")]])
         await update.message.reply_text("❌ This command only works in private chat.", reply_markup=_dm_kbd)
         return
     user = update.effective_user
@@ -4784,7 +4784,7 @@ async def vitamin_stat_callback(update: Update, context: ContextTypes.DEFAULT_TY
 async def use_berry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Manual berry selection: /berry <pokemon_name>"""
     if update.effective_chat.type != "private":
-        _dm_kbd = InlineKeyboardMarkup([[InlineKeyboardButton("📩 Open Bot DM", url="https://t.me/PokeNova_Bot")]])
+        _dm_kbd = InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot DM", url="https://t.me/PokeNova_Bot")]])
         await update.message.reply_text("❌ This command only works in private chat.", reply_markup=_dm_kbd)
         return
     user = update.effective_user
@@ -4924,7 +4924,7 @@ async def berry_stat_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def use_candy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Uses a candy to increase a Pokémon's level by 1."""
     if update.effective_chat.type != "private":
-        _dm_kbd = InlineKeyboardMarkup([[InlineKeyboardButton("📩 Open Bot DM", url="https://t.me/PokeNova_Bot")]])
+        _dm_kbd = InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot DM", url="https://t.me/PokeNova_Bot")]])
         await update.message.reply_text("❌ This command only works in private chat.", reply_markup=_dm_kbd)
         return
     user = update.effective_user
@@ -5229,12 +5229,12 @@ async def mysquad(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 def _squad_main_keyboard(squad_id):
     return [
-        [InlineKeyboardButton("➕ Add Poke", callback_data=f"sq_add_{squad_id}"),
-         InlineKeyboardButton("➖ Remove Poke", callback_data=f"sq_rem_{squad_id}")],
-        [InlineKeyboardButton("🔄 Swap Order", callback_data=f"sq_swap_{squad_id}_pick"),
-         InlineKeyboardButton("🌟 Set Active", callback_data=f"sq_setactive_{squad_id}")],
-        [InlineKeyboardButton("📋 Teams", callback_data=f"sq_teams_{squad_id}"),
-         InlineKeyboardButton("➕ New Team", callback_data=f"sq_newteam_{squad_id}")],
+        [InlineKeyboardButton("Add Poke", callback_data=f"sq_add_{squad_id}"),
+         InlineKeyboardButton("Remove Poke", callback_data=f"sq_rem_{squad_id}")],
+        [InlineKeyboardButton("Swap Order", callback_data=f"sq_swap_{squad_id}_pick"),
+         InlineKeyboardButton("Set Active", callback_data=f"sq_setactive_{squad_id}")],
+        [InlineKeyboardButton("Teams", callback_data=f"sq_teams_{squad_id}"),
+         InlineKeyboardButton("New Team", callback_data=f"sq_newteam_{squad_id}")],
     ]
 
 # ── Squad Callbacks ───────────────────────────────────────────────────────────────────
@@ -5324,7 +5324,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if not available:
             await query.edit_message_text(
                 f"All your Pokémon are already in {team_name}!",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data=f"sq_viewteam_{squad_id}")]])
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Back", callback_data=f"sq_viewteam_{squad_id}")]])
             )
             return
 
@@ -5377,15 +5377,15 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         nav_row = []
         if page > 1:
             if page > 5:
-                nav_row.append(InlineKeyboardButton("⏪5", callback_data=f"sq_add_{squad_id}_{max(1, page - 5)}"))
-            nav_row.append(InlineKeyboardButton("◀", callback_data=f"sq_add_{squad_id}_{page - 1}"))
+                nav_row.append(InlineKeyboardButton("-5", callback_data=f"sq_add_{squad_id}_{max(1, page - 5)}"))
+            nav_row.append(InlineKeyboardButton("Prev", callback_data=f"sq_add_{squad_id}_{page - 1}"))
         if page < total_pages:
-            nav_row.append(InlineKeyboardButton("▶", callback_data=f"sq_add_{squad_id}_{page + 1}"))
+            nav_row.append(InlineKeyboardButton("Next", callback_data=f"sq_add_{squad_id}_{page + 1}"))
             if page + 5 <= total_pages:
-                nav_row.append(InlineKeyboardButton("5⏩", callback_data=f"sq_add_{squad_id}_{min(total_pages, page + 5)}"))
+                nav_row.append(InlineKeyboardButton("+5", callback_data=f"sq_add_{squad_id}_{min(total_pages, page + 5)}"))
         if nav_row:
             kbd.append(nav_row)
-        kbd.append([InlineKeyboardButton("🔙 Back", callback_data=f"sq_viewteam_{squad_id}")])
+        kbd.append([InlineKeyboardButton("Back", callback_data=f"sq_viewteam_{squad_id}")])
 
         await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kbd), parse_mode="HTML")
         return
@@ -5450,7 +5450,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 label = f"Slot {i}"
             keyboard.append([InlineKeyboardButton(label, callback_data=f"sq_rempick_{squad_id}_{pid}")])
         conn.close()
-        keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"sq_viewteam_{squad_id}")])
+        keyboard.append([InlineKeyboardButton("Back", callback_data=f"sq_viewteam_{squad_id}")])
         await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
         return
 
@@ -5517,7 +5517,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             if row_btns:
                 keyboard.append(row_btns)
             conn.close()
-            keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"sq_viewteam_{squad_id}")])
+            keyboard.append([InlineKeyboardButton("Back", callback_data=f"sq_viewteam_{squad_id}")])
             await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
             return
 
@@ -5550,7 +5550,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     row_btns = []
             if row_btns:
                 keyboard.append(row_btns)
-            keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"sq_swap_{squad_id}_pick")])
+            keyboard.append([InlineKeyboardButton("Back", callback_data=f"sq_swap_{squad_id}_pick")])
             await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
             return
 
@@ -5601,7 +5601,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             s_id, s_name, _, s_active = s
             label = f"{'★ ' if s_active else ''}{s_name}"
             keyboard.append([InlineKeyboardButton(label, callback_data=f"sq_setdo_{s_id}")])
-        keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"sq_viewteam_{squad_id}")])
+        keyboard.append([InlineKeyboardButton("Back", callback_data=f"sq_viewteam_{squad_id}")])
         await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
         return
 
@@ -5629,8 +5629,8 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             pids = json.loads(pids_json or "[]")
             label = f"{'★ ' if s_active else ''}{s_name} [{len(pids)}/6]"
             keyboard.append([InlineKeyboardButton(label, callback_data=f"sq_viewteam_{s_id}")])
-        keyboard.append([InlineKeyboardButton("➕ New Team", callback_data=f"sq_newteam_{squad_id}")])
-        keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"sq_viewteam_{squad_id}")])
+        keyboard.append([InlineKeyboardButton("New Team", callback_data=f"sq_newteam_{squad_id}")])
+        keyboard.append([InlineKeyboardButton("Back", callback_data=f"sq_viewteam_{squad_id}")])
         await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
         return
 
@@ -5942,7 +5942,7 @@ async def sell_item(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Starts the conversation — sends Page 1 of the 3-page intro flow."""
     if update.effective_chat.type != "private":
-        keyboard = [[InlineKeyboardButton("📩 Open Bot DM", url="https://t.me/PokeNova_Bot?start=cmd_start")]]
+        keyboard = [[InlineKeyboardButton("Open Bot DM", url="https://t.me/PokeNova_Bot?start=cmd_start")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await update.message.reply_text("❌ This command only works in private chat.", reply_markup=reply_markup)
         return ConversationHandler.END
@@ -6242,7 +6242,7 @@ async def travel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         for r in row:
             if r == current_region:
                 # Embed owner_id so "already in this region" button is also owner-only
-                btn_row.append(InlineKeyboardButton(f"📍 {r}", callback_data=f"region_current_{user.id}"))
+                btn_row.append(InlineKeyboardButton(f"{r}", callback_data=f"region_current_{user.id}"))
             else:
                 btn_row.append(InlineKeyboardButton(r, callback_data=f"region_{r.lower()}_{user.id}"))
         keyboard.append(btn_row)
@@ -6860,7 +6860,7 @@ def get_pokemon_special_tag(pkmn_db_id: int) -> str:
 async def hunt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Hunts for a wild Pokémon based on the current region."""
     if update.effective_chat.type != "private":
-        keyboard = [[InlineKeyboardButton("📩 Open Bot DM", url="https://t.me/PokeNova_Bot?start=cmd_hunt")]]
+        keyboard = [[InlineKeyboardButton("Open Bot DM", url="https://t.me/PokeNova_Bot?start=cmd_hunt")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await update.message.reply_text("❌ This command only works in private chat.", reply_markup=reply_markup)
         return
@@ -7008,8 +7008,8 @@ async def _hunt_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         shiny_flag = "1" if is_shiny else "0"
         keyboard = [
             [
-                InlineKeyboardButton("⚔️ Battle", callback_data=f"battle_{pokemon_id}_{level}_{rarity}_{shiny_flag}_{battle_uid}"),
-                InlineKeyboardButton("📊 EV Yields", callback_data=f"ev_{pokemon_id}_{user.id}")
+                InlineKeyboardButton("Battle", callback_data=f"battle_{pokemon_id}_{level}_{rarity}_{shiny_flag}_{battle_uid}"),
+                InlineKeyboardButton("EV Yields", callback_data=f"ev_{pokemon_id}_{user.id}")
             ]
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
@@ -7291,9 +7291,9 @@ def get_battle_keyboard(user_info, user_id: int | None = None, state: dict | Non
         keyboard.append([InlineKeyboardButton("Dynamax", callback_data="bdynamax")])
 
     keyboard.append([
-        InlineKeyboardButton("🔄 Switch", callback_data="bswitch_menu"),
-        InlineKeyboardButton("🏃 Run", callback_data="brun"),
-        InlineKeyboardButton("🎒 Pokeballs", callback_data="bpokeball"),
+        InlineKeyboardButton("Switch", callback_data="bswitch_menu"),
+        InlineKeyboardButton("Run", callback_data="brun"),
+        InlineKeyboardButton("Pokeballs", callback_data="bpokeball"),
     ])
     return keyboard
 
@@ -7811,9 +7811,9 @@ def build_switch_keyboard(squad_members, fainted_ids, current_db_id, forced=Fals
             row = []
     if row:
         kbd.append(row)
-    bottom = [InlineKeyboardButton("👥 View Team", callback_data="bswitch_viewteam")]
+    bottom = [InlineKeyboardButton("View Team", callback_data="bswitch_viewteam")]
     if not forced:
-        bottom.append(InlineKeyboardButton("◀️ Back", callback_data="bback"))
+        bottom.append(InlineKeyboardButton("Back", callback_data="bback"))
     kbd.append(bottom)
     return kbd
 
@@ -8898,8 +8898,8 @@ async def release_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if action == "ask":
         text = f"⚠️ Are you sure you want to release your <b>{pkmn_display}</b>?\nThis action <b>cannot</b> be undone."
         kbd = [[
-            InlineKeyboardButton("✅ Yes", callback_data=f"release_confirm_{pkmn_id}"),
-            InlineKeyboardButton("❌ No",  callback_data=f"release_cancel_{pkmn_id}"),
+            InlineKeyboardButton("Yes", callback_data=f"release_confirm_{pkmn_id}"),
+            InlineKeyboardButton("No",  callback_data=f"release_cancel_{pkmn_id}"),
         ]]
         await _edit(text, reply_markup=InlineKeyboardMarkup(kbd))
 
@@ -9203,9 +9203,9 @@ def build_stats_selection_keyboard(rows: list, page: int, pkmn_name_key: str) ->
     # Pagination row
     nav_row = []
     if page > 1:
-        nav_row.append(InlineKeyboardButton("⬅️", callback_data=f"stats_selectpage:{pkmn_name_key}:{page - 1}"))
+        nav_row.append(InlineKeyboardButton("Prev", callback_data=f"stats_selectpage:{pkmn_name_key}:{page - 1}"))
     if page < total_pages:
-        nav_row.append(InlineKeyboardButton("➡️", callback_data=f"stats_selectpage:{pkmn_name_key}:{page + 1}"))
+        nav_row.append(InlineKeyboardButton("Next", callback_data=f"stats_selectpage:{pkmn_name_key}:{page + 1}"))
     if nav_row:
         keyboard.append(nav_row)
 
@@ -9306,9 +9306,9 @@ def build_universal_selection_keyboard(rows: list, page: int, pkmn_name_key: str
 
     nav_row = []
     if page > 1:
-        nav_row.append(InlineKeyboardButton("⬅️", callback_data=f"pkmn_selpage:{cmd}:{pkmn_name_key}:{page - 1}"))
+        nav_row.append(InlineKeyboardButton("Prev", callback_data=f"pkmn_selpage:{cmd}:{pkmn_name_key}:{page - 1}"))
     if page < total_pages:
-        nav_row.append(InlineKeyboardButton("➡️", callback_data=f"pkmn_selpage:{cmd}:{pkmn_name_key}:{page + 1}"))
+        nav_row.append(InlineKeyboardButton("Next", callback_data=f"pkmn_selpage:{cmd}:{pkmn_name_key}:{page + 1}"))
     if nav_row:
         keyboard.append(nav_row)
 
@@ -9944,8 +9944,8 @@ async def stats_setfav_callback(update: Update, context: ContextTypes.DEFAULT_TY
     await query.answer()
     kbd = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("✅ Yes", callback_data=f"fav_confirm_{pkmn_id}_{owner_id}"),
-            InlineKeyboardButton("❌ No",  callback_data=f"fav_cancel_{pkmn_id}_{owner_id}"),
+            InlineKeyboardButton("Yes", callback_data=f"fav_confirm_{pkmn_id}_{owner_id}"),
+            InlineKeyboardButton("No",  callback_data=f"fav_cancel_{pkmn_id}_{owner_id}"),
         ]
     ])
     try:
@@ -10289,8 +10289,8 @@ async def rename_reply_handler(update: Update, context: ContextTypes.DEFAULT_TYP
 
     kb = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("✅ Approve", callback_data=f"rename_approve_{user.id}"),
-            InlineKeyboardButton("❌ Reject",  callback_data=f"rename_reject_{user.id}"),
+            InlineKeyboardButton("Approve", callback_data=f"rename_approve_{user.id}"),
+            InlineKeyboardButton("Reject",  callback_data=f"rename_reject_{user.id}"),
         ]
     ])
     await context.bot.send_message(
@@ -10432,7 +10432,7 @@ def build_relearner_list_keyboard(moves: list, pkmn_id, owner_id: int, page: int
         keyboard.append(nav)
 
     # ── Back button ─────────────────────────────────────────────────────────
-    keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"stats_info_{pkmn_id}_{owner_id}")])
+    keyboard.append([InlineKeyboardButton("Back", callback_data=f"stats_info_{pkmn_id}_{owner_id}")])
     return InlineKeyboardMarkup(keyboard)
 
 
@@ -10478,7 +10478,7 @@ def build_relearner_replacement_keyboard(current_moves: list, pkmn_id, owner_id:
             row = []
     if row:
         keyboard.append(row)
-    keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"rl_open_{pkmn_id}_{owner_id}")])
+    keyboard.append([InlineKeyboardButton("Back", callback_data=f"rl_open_{pkmn_id}_{owner_id}")])
     return InlineKeyboardMarkup(keyboard)
 
 
@@ -10495,7 +10495,7 @@ def build_relearner_confirm_keyboard(pkmn_id, owner_id: int, move_name: str, slo
     return InlineKeyboardMarkup([
         [
             InlineKeyboardButton("Yes", callback_data=f"rl_confirm_{pkmn_id}_{owner_id}_{move_name}_{slot_idx}"),
-            InlineKeyboardButton("🔙 Back", callback_data=f"rl_pick_{pkmn_id}_{owner_id}_{move_name}"),
+            InlineKeyboardButton("Back", callback_data=f"rl_pick_{pkmn_id}_{owner_id}_{move_name}"),
         ],
     ])
 
@@ -10505,7 +10505,7 @@ def build_relearner_success_text(pkmn_name: str, learn_name: str) -> str:
 
 
 def build_relearner_success_keyboard(pkmn_id, owner_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back to Relearner", callback_data=f"rl_open_{pkmn_id}_{owner_id}")]])
+    return InlineKeyboardMarkup([[InlineKeyboardButton("Back to Relearner", callback_data=f"rl_open_{pkmn_id}_{owner_id}")]])
 
 
 def _build_relearner_replacement_keyboard_v2(
@@ -10532,7 +10532,7 @@ def _build_relearner_replacement_keyboard_v2(
             row = []
     if row:
         keyboard.append(row)
-    keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"rl_open_{pkmn_id}_{owner_id}")])
+    keyboard.append([InlineKeyboardButton("Back", callback_data=f"rl_open_{pkmn_id}_{owner_id}")])
     return InlineKeyboardMarkup(keyboard)
 
 
@@ -10673,7 +10673,7 @@ async def relearner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             await query.answer()
             no_moves_text = "<b>No relearnable moves are available.</b>"
             kbd = InlineKeyboardMarkup([[
-                InlineKeyboardButton("🔙 Back", callback_data=f"stats_info_{pkmn_id}_{owner_id}")
+                InlineKeyboardButton("Back", callback_data=f"stats_info_{pkmn_id}_{owner_id}")
             ]])
             try:
                 await query.edit_message_caption(
@@ -10709,7 +10709,7 @@ async def relearner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             await query.answer()
             no_moves_text = "<b>No relearnable moves are available.</b>"
             kbd = InlineKeyboardMarkup([[
-                InlineKeyboardButton("🔙 Back", callback_data=f"stats_info_{pkmn_id}_{owner_id}")
+                InlineKeyboardButton("Back", callback_data=f"stats_info_{pkmn_id}_{owner_id}")
             ]])
             try:
                 await query.edit_message_caption(
@@ -10972,10 +10972,10 @@ async def _send_viewnames(send_fn, user_id: int, page: int):
 
     nav_row = []
     if page > 1:
-        nav_row.append(InlineKeyboardButton("⬅️", callback_data=f"viewnames:{user_id}:{page-1}"))
+        nav_row.append(InlineKeyboardButton("Prev", callback_data=f"viewnames:{user_id}:{page-1}"))
     nav_row.append(InlineKeyboardButton(f"{page}/{total_pages}", callback_data="viewnames_noop"))
     if page < total_pages:
-        nav_row.append(InlineKeyboardButton("➡️", callback_data=f"viewnames:{user_id}:{page+1}"))
+        nav_row.append(InlineKeyboardButton("Next", callback_data=f"viewnames:{user_id}:{page+1}"))
     kbd = InlineKeyboardMarkup([nav_row]) if nav_row else None
     await send_fn(text, parse_mode="HTML", reply_markup=kbd)
 
@@ -11023,10 +11023,10 @@ async def viewnames_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     nav_row = []
     if page > 1:
-        nav_row.append(InlineKeyboardButton("⬅️", callback_data=f"viewnames:{owner_id}:{page-1}"))
+        nav_row.append(InlineKeyboardButton("Prev", callback_data=f"viewnames:{owner_id}:{page-1}"))
     nav_row.append(InlineKeyboardButton(f"{page}/{total_pages}", callback_data="viewnames_noop"))
     if page < total_pages:
-        nav_row.append(InlineKeyboardButton("➡️", callback_data=f"viewnames:{owner_id}:{page+1}"))
+        nav_row.append(InlineKeyboardButton("Next", callback_data=f"viewnames:{owner_id}:{page+1}"))
     kbd = InlineKeyboardMarkup([nav_row])
     try:
         await query.edit_message_text(text, parse_mode="HTML", reply_markup=kbd)
@@ -11078,10 +11078,10 @@ async def _send_viewshinies(send_fn, user_id: int, page: int):
 
     nav_row = []
     if page > 1:
-        nav_row.append(InlineKeyboardButton("⬅️", callback_data=f"viewshinies:{user_id}:{page-1}"))
+        nav_row.append(InlineKeyboardButton("Prev", callback_data=f"viewshinies:{user_id}:{page-1}"))
     nav_row.append(InlineKeyboardButton(f"{page}/{total_pages}", callback_data="viewshinies_noop"))
     if page < total_pages:
-        nav_row.append(InlineKeyboardButton("➡️", callback_data=f"viewshinies:{user_id}:{page+1}"))
+        nav_row.append(InlineKeyboardButton("Next", callback_data=f"viewshinies:{user_id}:{page+1}"))
     kbd = InlineKeyboardMarkup([nav_row]) if nav_row else None
     await send_fn(text, parse_mode="HTML", reply_markup=kbd)
 
@@ -11140,10 +11140,10 @@ async def viewshinies_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
     nav_row = []
     if page > 1:
-        nav_row.append(InlineKeyboardButton("⬅️", callback_data=f"viewshinies:{owner_id}:{page-1}"))
+        nav_row.append(InlineKeyboardButton("Prev", callback_data=f"viewshinies:{owner_id}:{page-1}"))
     nav_row.append(InlineKeyboardButton(f"{page}/{total_pages}", callback_data="viewshinies_noop"))
     if page < total_pages:
-        nav_row.append(InlineKeyboardButton("➡️", callback_data=f"viewshinies:{owner_id}:{page+1}"))
+        nav_row.append(InlineKeyboardButton("Next", callback_data=f"viewshinies:{owner_id}:{page+1}"))
     kbd = InlineKeyboardMarkup([nav_row])
     try:
         await query.edit_message_text(text, parse_mode="HTML", reply_markup=kbd)
@@ -11154,7 +11154,7 @@ async def viewshinies_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 async def open_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Opens the hunt menu keyboard."""
     if update.effective_chat.type != "private":
-        keyboard = [[InlineKeyboardButton("📩 Open Bot DM", url="https://t.me/PokeNova_Bot?start=cmd_open")]]
+        keyboard = [[InlineKeyboardButton("Open Bot DM", url="https://t.me/PokeNova_Bot?start=cmd_open")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await update.message.reply_text("❌ This command only works in private chat.", reply_markup=reply_markup)
         return
@@ -11168,7 +11168,7 @@ async def open_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def close_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Closes the hunt menu keyboard."""
     if update.effective_chat.type != "private":
-        keyboard = [[InlineKeyboardButton("📩 Open Bot DM", url="https://t.me/PokeNova_Bot?start=cmd_close")]]
+        keyboard = [[InlineKeyboardButton("Open Bot DM", url="https://t.me/PokeNova_Bot?start=cmd_close")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await update.message.reply_text("❌ This command only works in private chat.", reply_markup=reply_markup)
         return
@@ -13736,18 +13736,18 @@ def build_novapoke_keyboard(page: int, total: int, owner_id: int = 0) -> InlineK
 
     row1 = []
     if page > 1:
-        row1.append(InlineKeyboardButton("⬅️", callback_data=f"novapoke:{page - 1}:{oid}"))
+        row1.append(InlineKeyboardButton("Prev", callback_data=f"novapoke:{page - 1}:{oid}"))
     row1.append(InlineKeyboardButton(f"{page}/{total_pages}", callback_data=f"novapoke:noop:{oid}"))
     if page < total_pages:
-        row1.append(InlineKeyboardButton("➡️", callback_data=f"novapoke:{page + 1}:{oid}"))
+        row1.append(InlineKeyboardButton("Next", callback_data=f"novapoke:{page + 1}:{oid}"))
 
     row2 = []
     if total_pages > 5:
         if page > 5:
-            row2.append(InlineKeyboardButton("⏪ 5", callback_data=f"novapoke:{page - 5}:{oid}"))
-        row2.append(InlineKeyboardButton("5 ⏩", callback_data=f"novapoke:{min(page + 5, total_pages)}:{oid}"))
+            row2.append(InlineKeyboardButton("-5", callback_data=f"novapoke:{page - 5}:{oid}"))
+        row2.append(InlineKeyboardButton("+5", callback_data=f"novapoke:{min(page + 5, total_pages)}:{oid}"))
     if total_pages > 10:
-        row2.append(InlineKeyboardButton("10 ⏭️", callback_data=f"novapoke:{min(page + 10, total_pages)}:{oid}"))
+        row2.append(InlineKeyboardButton("+10", callback_data=f"novapoke:{min(page + 10, total_pages)}:{oid}"))
 
     keyboard = [row1]
     if row2:
@@ -14451,7 +14451,7 @@ async def safari_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if update.effective_chat.type != "private":
         await update.message.reply_text(
             "❌ This command only works in private chat.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📩 Open Bot DM", url="https://t.me/PokeNova_Bot?start=cmd_safari")]])
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot DM", url="https://t.me/PokeNova_Bot?start=cmd_safari")]])
         )
         return
 
@@ -15182,12 +15182,12 @@ def _build_trade_select_keyboard(
     pag_row = []
     if page > 1:
         pag_row.append(
-            InlineKeyboardButton("⬅️", callback_data=f"trd_page:{trade_id}:{role}:{page - 1}")
+            InlineKeyboardButton("Prev", callback_data=f"trd_page:{trade_id}:{role}:{page - 1}")
         )
     pag_row.append(InlineKeyboardButton(f"{page}/{total_pages}", callback_data="trd_noop"))
     if page < total_pages:
         pag_row.append(
-            InlineKeyboardButton("➡️", callback_data=f"trd_page:{trade_id}:{role}:{page + 1}")
+            InlineKeyboardButton("Next", callback_data=f"trd_page:{trade_id}:{role}:{page + 1}")
         )
     kbd.append(pag_row)
 
@@ -15218,7 +15218,7 @@ def _build_trade_select_keyboard(
         kbd.append(ff_row)
 
     # Cancel button
-    kbd.append([InlineKeyboardButton("❌ Cancel Trade", callback_data=f"trd_cx:{trade_id}")])
+    kbd.append([InlineKeyboardButton("Cancel Trade", callback_data=f"trd_cx:{trade_id}")])
     return InlineKeyboardMarkup(kbd)
 
 
@@ -15269,8 +15269,8 @@ def _build_trade_confirm_text(session: dict, pkmn1: dict, pkmn2: dict) -> str:
 def _build_confirm_keyboard(trade_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("✅ Accept", callback_data=f"trd_cf:{trade_id}"),
-            InlineKeyboardButton("❌ Decline", callback_data=f"trd_cx:{trade_id}"),
+            InlineKeyboardButton("Accept", callback_data=f"trd_cf:{trade_id}"),
+            InlineKeyboardButton("Decline", callback_data=f"trd_cx:{trade_id}"),
         ]
     ])
 
@@ -15349,8 +15349,8 @@ async def trade_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
     keyboard = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("✅ Accept",  callback_data=f"trd_accept:{trade_id}"),
-            InlineKeyboardButton("❌ Decline", callback_data=f"trd_decline:{trade_id}"),
+            InlineKeyboardButton("Accept",  callback_data=f"trd_accept:{trade_id}"),
+            InlineKeyboardButton("Decline", callback_data=f"trd_decline:{trade_id}"),
         ]
     ])
     sent = await msg.reply_text(text, parse_mode="Markdown", reply_markup=keyboard)
@@ -16285,16 +16285,16 @@ def _ap_ensure_tables():
 
 def _ap_main_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("👥 User Management",    callback_data="ap_user_mgmt"),
-         InlineKeyboardButton("🎁 Rewards & Economy",  callback_data="ap_rewards")],
-        [InlineKeyboardButton("🧩 Pokémon Management", callback_data="ap_pokemon_mgmt"),
-         InlineKeyboardButton("⚔️ Battle Controls",    callback_data="ap_battles")],
-        [InlineKeyboardButton("🎟 Redeem Codes",       callback_data="ap_codes"),
-         InlineKeyboardButton("📊 Statistics",          callback_data="ap_stats")],
-        [InlineKeyboardButton("🛠 Maintenance",        callback_data="ap_maintenance"),
-         InlineKeyboardButton("📜 Admin Logs",          callback_data="ap_logs:1")],
-        [InlineKeyboardButton("⚠️ Punishment",         callback_data="ap_punishment"),
-         InlineKeyboardButton("🏆 Rank Management",    callback_data="ap_rank_mgmt")],
+        [InlineKeyboardButton("User Management",    callback_data="ap_user_mgmt"),
+         InlineKeyboardButton("Rewards & Economy",  callback_data="ap_rewards")],
+        [InlineKeyboardButton("Pokémon Management", callback_data="ap_pokemon_mgmt"),
+         InlineKeyboardButton("Battle Controls",    callback_data="ap_battles")],
+        [InlineKeyboardButton("Redeem Codes",       callback_data="ap_codes"),
+         InlineKeyboardButton("Statistics",          callback_data="ap_stats")],
+        [InlineKeyboardButton("Maintenance",        callback_data="ap_maintenance"),
+         InlineKeyboardButton("Admin Logs",          callback_data="ap_logs:1")],
+        [InlineKeyboardButton("Punishment",         callback_data="ap_punishment"),
+         InlineKeyboardButton("Rank Management",    callback_data="ap_rank_mgmt")],
     ])
 
 
@@ -16308,7 +16308,7 @@ def _ap_main_text() -> str:
 
 
 def _ap_back_btn(target: str = "ap_main") -> list:
-    return [InlineKeyboardButton("🔙 Back", callback_data=target)]
+    return [InlineKeyboardButton("Back", callback_data=target)]
 
 
 # ── /admin command ─────────────────────────────────────────────────────────────
@@ -16476,9 +16476,9 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # ── User Management ────────────────────────────────────────────────────
     if data == "ap_user_mgmt":
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("👮🏿 Admin List", callback_data="ap_admin_list")],
-            [InlineKeyboardButton("👮🏻 Head Admin List", callback_data="ap_hadmin_list")],
-            [InlineKeyboardButton("🔎 Trainer Lookup", callback_data="ap_lookup_prompt")],
+            [InlineKeyboardButton("Admin List", callback_data="ap_admin_list")],
+            [InlineKeyboardButton("Head Admin List", callback_data="ap_hadmin_list")],
+            [InlineKeyboardButton("Trainer Lookup", callback_data="ap_lookup_prompt")],
             _ap_back_btn(),
         ])
         await query.edit_message_text("👥 *User Management*", parse_mode="Markdown", reply_markup=kb)
@@ -16496,8 +16496,8 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         else:
             text = "No admins registered yet."
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("➕ Add Admin", callback_data="ap_add_admin_prompt"),
-             InlineKeyboardButton("➖ Remove Admin", callback_data="ap_remove_admin_list")],
+            [InlineKeyboardButton("Add Admin", callback_data="ap_add_admin_prompt"),
+             InlineKeyboardButton("Remove Admin", callback_data="ap_remove_admin_list")],
             _ap_back_btn("ap_user_mgmt"),
         ])
         await query.edit_message_text(text, reply_markup=kb)
@@ -16517,8 +16517,8 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         kb_rows = []
         if _ap_is_owner(user.id):
             kb_rows.append([
-                InlineKeyboardButton("➕ Add Head Admin", callback_data="ap_add_hadmin_prompt"),
-                InlineKeyboardButton("➖ Remove Head Admin", callback_data="ap_remove_hadmin_list"),
+                InlineKeyboardButton("Add Head Admin", callback_data="ap_add_hadmin_prompt"),
+                InlineKeyboardButton("Remove Head Admin", callback_data="ap_remove_hadmin_list"),
             ])
         kb_rows.append(_ap_back_btn("ap_user_mgmt"))
         await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb_rows))
@@ -16554,7 +16554,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 reply_markup=InlineKeyboardMarkup([_ap_back_btn("ap_admin_list")])
             )
             return
-        rows = [[InlineKeyboardButton(f"❌ {fname or uname or str(uid)}", callback_data=f"ap_rm_admin_confirm:{uid}")]
+        rows = [[InlineKeyboardButton(f"{fname or uname or str(uid)}", callback_data=f"ap_rm_admin_confirm:{uid}")]
                 for uid, uname, fname in admins]
         rows.append(_ap_back_btn("ap_admin_list"))
         await query.edit_message_text("Select admin to remove:", reply_markup=InlineKeyboardMarkup(rows))
@@ -16570,8 +16570,8 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         conn.close()
         name = (row[0] if row else None) or str(target_id)
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("✅ Yes", callback_data=f"ap_rm_admin_do:{target_id}"),
-             InlineKeyboardButton("🔙 Back", callback_data="ap_remove_admin_list")],
+            [InlineKeyboardButton("Yes", callback_data=f"ap_rm_admin_do:{target_id}"),
+             InlineKeyboardButton("Back", callback_data="ap_remove_admin_list")],
         ])
         await query.edit_message_text(f"Remove admin {name}?", reply_markup=kb)
         return
@@ -16613,7 +16613,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 reply_markup=InlineKeyboardMarkup([_ap_back_btn("ap_hadmin_list")])
             )
             return
-        rows = [[InlineKeyboardButton(f"❌ {fname or uname or str(uid)}", callback_data=f"ap_rm_hadmin_confirm:{uid}")]
+        rows = [[InlineKeyboardButton(f"{fname or uname or str(uid)}", callback_data=f"ap_rm_hadmin_confirm:{uid}")]
                 for uid, uname, fname in removable]
         rows.append(_ap_back_btn("ap_hadmin_list"))
         await query.edit_message_text("Select Head Admin to remove:", reply_markup=InlineKeyboardMarkup(rows))
@@ -16632,8 +16632,8 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         conn.close()
         name = (row[0] if row else None) or str(target_id)
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("✅ Yes", callback_data=f"ap_rm_hadmin_do:{target_id}"),
-             InlineKeyboardButton("🔙 Back", callback_data="ap_remove_hadmin_list")],
+            [InlineKeyboardButton("Yes", callback_data=f"ap_rm_hadmin_do:{target_id}"),
+             InlineKeyboardButton("Back", callback_data="ap_remove_hadmin_list")],
         ])
         await query.edit_message_text(f"Remove Head Admin {name}?", reply_markup=kb)
         return
@@ -16693,14 +16693,14 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             f"Status: {ban_status}"
         )
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("➕ Add Money", callback_data=f"ap_add_money:{target_id}"),
-             InlineKeyboardButton("➖ Remove Money", callback_data=f"ap_remove_money:{target_id}")],
-            [InlineKeyboardButton("🎁 Give Item", callback_data=f"ap_give_item_menu:{target_id}"),
-             InlineKeyboardButton("🐾 Give Pokémon", callback_data=f"ap_give_poke_prompt:{target_id}")],
-            [InlineKeyboardButton("🚫 Ban", callback_data=f"ap_ban_menu:{target_id}"),
-             InlineKeyboardButton("✅ Unban", callback_data=f"ap_unban:{target_id}")],
-            [InlineKeyboardButton("🔄 Reset Limits", callback_data=f"ap_reset_limits:{target_id}"),
-             InlineKeyboardButton("🎒 Inventory", callback_data=f"ap_inv_view:{target_id}")],
+            [InlineKeyboardButton("Add Money", callback_data=f"ap_add_money:{target_id}"),
+             InlineKeyboardButton("Remove Money", callback_data=f"ap_remove_money:{target_id}")],
+            [InlineKeyboardButton("Give Item", callback_data=f"ap_give_item_menu:{target_id}"),
+             InlineKeyboardButton("Give Pokémon", callback_data=f"ap_give_poke_prompt:{target_id}")],
+            [InlineKeyboardButton("Ban", callback_data=f"ap_ban_menu:{target_id}"),
+             InlineKeyboardButton("Unban", callback_data=f"ap_unban:{target_id}")],
+            [InlineKeyboardButton("Reset Limits", callback_data=f"ap_reset_limits:{target_id}"),
+             InlineKeyboardButton("Inventory", callback_data=f"ap_inv_view:{target_id}")],
             _ap_back_btn("ap_user_mgmt"),
         ])
         await query.edit_message_text(text, reply_markup=kb)
@@ -16728,8 +16728,8 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             f"Boost: {info['boost']}"
         )
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("➕ Add Item", callback_data=f"ap_give_item_menu:{target_id}"),
-             InlineKeyboardButton("➖ Remove Item", callback_data=f"ap_remove_item_menu:{target_id}")],
+            [InlineKeyboardButton("Add Item", callback_data=f"ap_give_item_menu:{target_id}"),
+             InlineKeyboardButton("Remove Item", callback_data=f"ap_remove_item_menu:{target_id}")],
             _ap_back_btn(f"ap_trainer_view:{target_id}"),
         ])
         await query.edit_message_text(text, reply_markup=kb)
@@ -16855,8 +16855,8 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data.startswith("ap_ban_menu:"):
         target_id = int(data.split(":")[1])
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🚫 Permanent Ban", callback_data=f"ap_ban_perm:{target_id}"),
-             InlineKeyboardButton("⏳ Temp Ban", callback_data=f"ap_ban_temp_prompt:{target_id}")],
+            [InlineKeyboardButton("Permanent Ban", callback_data=f"ap_ban_perm:{target_id}"),
+             InlineKeyboardButton("Temp Ban", callback_data=f"ap_ban_temp_prompt:{target_id}")],
             _ap_back_btn(f"ap_trainer_view:{target_id}"),
         ])
         await query.edit_message_text("Select ban type:", reply_markup=kb)
@@ -16914,14 +16914,14 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # ── Rewards & Economy ──────────────────────────────────────────────────
     if data == "ap_rewards":
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("💰 Give NovaRupees", callback_data="ap_reward_money_prompt"),
-             InlineKeyboardButton("🍬 Give Candy", callback_data="ap_reward_item_prompt:candy")],
-            [InlineKeyboardButton("🫐 Give Berry", callback_data="ap_reward_item_prompt:berry"),
-             InlineKeyboardButton("💊 Give Vitamin", callback_data="ap_reward_item_prompt:vitamin")],
-            [InlineKeyboardButton("⚡ Give Boost", callback_data="ap_reward_item_prompt:boost")],
-            [InlineKeyboardButton("🎁 Give All Users NovaRupees", callback_data="ap_global_money_prompt"),
-             InlineKeyboardButton("🎁 Give All Users Items", callback_data="ap_global_items_prompt")],
-            [InlineKeyboardButton("🎁 Global Gift", callback_data="ap_global_gift_prompt")],
+            [InlineKeyboardButton("Give NovaRupees", callback_data="ap_reward_money_prompt"),
+             InlineKeyboardButton("Give Candy", callback_data="ap_reward_item_prompt:candy")],
+            [InlineKeyboardButton("Give Berry", callback_data="ap_reward_item_prompt:berry"),
+             InlineKeyboardButton("Give Vitamin", callback_data="ap_reward_item_prompt:vitamin")],
+            [InlineKeyboardButton("Give Boost", callback_data="ap_reward_item_prompt:boost")],
+            [InlineKeyboardButton("Give All Users NovaRupees", callback_data="ap_global_money_prompt"),
+             InlineKeyboardButton("Give All Users Items", callback_data="ap_global_items_prompt")],
+            [InlineKeyboardButton("Global Gift", callback_data="ap_global_gift_prompt")],
             _ap_back_btn(),
         ])
         await query.edit_message_text("🎁 *Rewards & Economy*\n\nSelect reward action:", parse_mode="Markdown", reply_markup=kb)
@@ -16958,10 +16958,10 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # ── Global items prompt ────────────────────────────────────────────────
     if data == "ap_global_items_prompt":
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🍬 Candy", callback_data="ap_global_item_confirm:candy"),
-             InlineKeyboardButton("🫐 Berry", callback_data="ap_global_item_confirm:berry")],
-            [InlineKeyboardButton("💊 Vitamin", callback_data="ap_global_item_confirm:vitamin"),
-             InlineKeyboardButton("⚡ Boost", callback_data="ap_global_item_confirm:boost")],
+            [InlineKeyboardButton("Candy", callback_data="ap_global_item_confirm:candy"),
+             InlineKeyboardButton("Berry", callback_data="ap_global_item_confirm:berry")],
+            [InlineKeyboardButton("Vitamin", callback_data="ap_global_item_confirm:vitamin"),
+             InlineKeyboardButton("Boost", callback_data="ap_global_item_confirm:boost")],
             _ap_back_btn("ap_rewards"),
         ])
         await query.edit_message_text("Select item to give to ALL trainers:", reply_markup=kb)
@@ -16989,12 +16989,12 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # ── Pokémon Management ─────────────────────────────────────────────────
     if data == "ap_pokemon_mgmt":
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🐾 Give Pokémon", callback_data="ap_give_poke_search"),
-             InlineKeyboardButton("📈 Level Up", callback_data="ap_poke_action_search:levelup")],
-            [InlineKeyboardButton("✨ Make Shiny", callback_data="ap_poke_action_search:shiny"),
-             InlineKeyboardButton("❌ Delete Pokémon", callback_data="ap_poke_action_search:delete")],
-            [InlineKeyboardButton("🎯 Set Active", callback_data="ap_poke_action_search:setactive"),
-             InlineKeyboardButton("🧬 Edit IVs", callback_data="ap_poke_action_search:editiv")],
+            [InlineKeyboardButton("Give Pokémon", callback_data="ap_give_poke_search"),
+             InlineKeyboardButton("Level Up", callback_data="ap_poke_action_search:levelup")],
+            [InlineKeyboardButton("Make Shiny", callback_data="ap_poke_action_search:shiny"),
+             InlineKeyboardButton("Delete Pokémon", callback_data="ap_poke_action_search:delete")],
+            [InlineKeyboardButton("Set Active", callback_data="ap_poke_action_search:setactive"),
+             InlineKeyboardButton("Edit IVs", callback_data="ap_poke_action_search:editiv")],
             _ap_back_btn(),
         ])
         await query.edit_message_text("🧩 *Pokémon Management*", parse_mode="Markdown", reply_markup=kb)
@@ -17031,9 +17031,9 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             text = "⚔️ No active battles right now."
         rows = []
         for uid, tname in battles:
-            rows.append([InlineKeyboardButton(f"❌ Force End — {tname}", callback_data=f"ap_force_end_battle:{uid}")])
-        rows.append([InlineKeyboardButton("🔄 Reset All Battle Locks", callback_data="ap_reset_all_battles"),
-                     InlineKeyboardButton("🧹 Clear Stuck Battles", callback_data="ap_clear_stuck_battles")])
+            rows.append([InlineKeyboardButton(f"Force End — {tname}", callback_data=f"ap_force_end_battle:{uid}")])
+        rows.append([InlineKeyboardButton("Reset All Battle Locks", callback_data="ap_reset_all_battles"),
+                     InlineKeyboardButton("Clear Stuck Battles", callback_data="ap_clear_stuck_battles")])
         rows.append(_ap_back_btn())
         await query.edit_message_text(text, parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(rows))
         return
@@ -17086,10 +17086,10 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # ── Redeem Codes ───────────────────────────────────────────────────────
     if data == "ap_codes":
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("➕ Create Code", callback_data="ap_create_code_prompt"),
-             InlineKeyboardButton("📋 Active Codes", callback_data="ap_list_codes")],
-            [InlineKeyboardButton("❌ Delete Code", callback_data="ap_delete_code_prompt"),
-             InlineKeyboardButton("📊 Code Stats", callback_data="ap_code_stats")],
+            [InlineKeyboardButton("Create Code", callback_data="ap_create_code_prompt"),
+             InlineKeyboardButton("Active Codes", callback_data="ap_list_codes")],
+            [InlineKeyboardButton("Delete Code", callback_data="ap_delete_code_prompt"),
+             InlineKeyboardButton("Code Stats", callback_data="ap_code_stats")],
             _ap_back_btn(),
         ])
         await query.edit_message_text("🎟 *Redeem Manager*", parse_mode="Markdown", reply_markup=kb)
@@ -17183,7 +17183,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await query.edit_message_text(
             text, parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔄 Refresh", callback_data="ap_stats")],
+                [InlineKeyboardButton("Refresh", callback_data="ap_stats")],
                 _ap_back_btn(),
             ])
         )
@@ -17214,11 +17214,11 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         maint = _ap_get_maintenance_mode()
         status = "🔒 ON" if maint else "🔓 OFF"
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🔒 Enable Maintenance", callback_data="ap_maint_on"),
-             InlineKeyboardButton("🔓 Disable Maintenance", callback_data="ap_maint_off")],
-            [InlineKeyboardButton("📢 Broadcast", callback_data="ap_broadcast_prompt"),
-             InlineKeyboardButton("🧹 Clear Cache", callback_data="ap_clear_cache")],
-            [InlineKeyboardButton("💾 DB Backup Info", callback_data="ap_db_info")],
+            [InlineKeyboardButton("Enable Maintenance", callback_data="ap_maint_on"),
+             InlineKeyboardButton("Disable Maintenance", callback_data="ap_maint_off")],
+            [InlineKeyboardButton("Broadcast", callback_data="ap_broadcast_prompt"),
+             InlineKeyboardButton("Clear Cache", callback_data="ap_clear_cache")],
+            [InlineKeyboardButton("DB Backup Info", callback_data="ap_db_info")],
             _ap_back_btn(),
         ])
         await query.edit_message_text(
@@ -17326,9 +17326,9 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
         nav = []
         if page > 1:
-            nav.append(InlineKeyboardButton("⬅️", callback_data=f"ap_logs:{page-1}"))
+            nav.append(InlineKeyboardButton("Prev", callback_data=f"ap_logs:{page-1}"))
         if page < total_pages:
-            nav.append(InlineKeyboardButton("➡️", callback_data=f"ap_logs:{page+1}"))
+            nav.append(InlineKeyboardButton("Next", callback_data=f"ap_logs:{page+1}"))
         kb_rows = []
         if nav:
             kb_rows.append(nav)
@@ -17343,10 +17343,10 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data == "ap_punishment":
         ADMIN_PENDING[user.id] = {"action": "punish_find_trainer"}
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("⚠️ Warning", callback_data="ap_punish_prompt:warning"),
-             InlineKeyboardButton("🔇 Mute", callback_data="ap_punish_prompt:mute")],
-            [InlineKeyboardButton("⏳ Temp Ban", callback_data="ap_punish_prompt:tempban"),
-             InlineKeyboardButton("❌ Perm Ban", callback_data="ap_punish_prompt:permban")],
+            [InlineKeyboardButton("Warning", callback_data="ap_punish_prompt:warning"),
+             InlineKeyboardButton("Mute", callback_data="ap_punish_prompt:mute")],
+            [InlineKeyboardButton("Temp Ban", callback_data="ap_punish_prompt:tempban"),
+             InlineKeyboardButton("Perm Ban", callback_data="ap_punish_prompt:permban")],
             _ap_back_btn(),
         ])
         await query.edit_message_text("⚠️ *Punishment System*\n\nSelect punishment type:", parse_mode="Markdown", reply_markup=kb)
@@ -17365,12 +17365,12 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # ── Rank Management ────────────────────────────────────────────────────
     if data == "ap_rank_mgmt":
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("➕ Add EXP",    callback_data="ap_rank_addexp_prompt"),
-             InlineKeyboardButton("➖ Remove EXP", callback_data="ap_rank_removeexp_prompt")],
-            [InlineKeyboardButton("🎯 Set EXP",    callback_data="ap_rank_setexp_prompt"),
-             InlineKeyboardButton("🏅 Set Rank",   callback_data="ap_rank_setrank_prompt")],
-            [InlineKeyboardButton("♻️ Reset Rank", callback_data="ap_rank_resetrank_prompt"),
-             InlineKeyboardButton("🔎 View Rank",  callback_data="ap_rank_viewrank_prompt")],
+            [InlineKeyboardButton("Add EXP",    callback_data="ap_rank_addexp_prompt"),
+             InlineKeyboardButton("Remove EXP", callback_data="ap_rank_removeexp_prompt")],
+            [InlineKeyboardButton("Set EXP",    callback_data="ap_rank_setexp_prompt"),
+             InlineKeyboardButton("Set Rank",   callback_data="ap_rank_setrank_prompt")],
+            [InlineKeyboardButton("Reset Rank", callback_data="ap_rank_resetrank_prompt"),
+             InlineKeyboardButton("View Rank",  callback_data="ap_rank_viewrank_prompt")],
             _ap_back_btn(),
         ])
         await query.edit_message_text(
@@ -17560,7 +17560,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if text.lower() == "/cancel":
         ADMIN_PENDING.pop(user.id, None)
         await update.message.reply_text("↩️ Action cancelled.", reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("🔙 Back to Admin Panel", callback_data="ap_main")
+            InlineKeyboardButton("Back to Admin Panel", callback_data="ap_main")
         ]]))
         return
 
@@ -17648,14 +17648,14 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         tid = info["user_id"]
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("➕ Add Money", callback_data=f"ap_add_money:{tid}"),
-             InlineKeyboardButton("➖ Remove Money", callback_data=f"ap_remove_money:{tid}")],
-            [InlineKeyboardButton("🎁 Give Item", callback_data=f"ap_give_item_menu:{tid}"),
-             InlineKeyboardButton("🐾 Give Pokémon", callback_data=f"ap_give_poke_prompt:{tid}")],
-            [InlineKeyboardButton("🚫 Ban", callback_data=f"ap_ban_menu:{tid}"),
-             InlineKeyboardButton("✅ Unban", callback_data=f"ap_unban:{tid}")],
-            [InlineKeyboardButton("🔄 Reset Limits", callback_data=f"ap_reset_limits:{tid}"),
-             InlineKeyboardButton("🎒 Inventory", callback_data=f"ap_inv_view:{tid}")],
+            [InlineKeyboardButton("Add Money", callback_data=f"ap_add_money:{tid}"),
+             InlineKeyboardButton("Remove Money", callback_data=f"ap_remove_money:{tid}")],
+            [InlineKeyboardButton("Give Item", callback_data=f"ap_give_item_menu:{tid}"),
+             InlineKeyboardButton("Give Pokémon", callback_data=f"ap_give_poke_prompt:{tid}")],
+            [InlineKeyboardButton("Ban", callback_data=f"ap_ban_menu:{tid}"),
+             InlineKeyboardButton("Unban", callback_data=f"ap_unban:{tid}")],
+            [InlineKeyboardButton("Reset Limits", callback_data=f"ap_reset_limits:{tid}"),
+             InlineKeyboardButton("Inventory", callback_data=f"ap_inv_view:{tid}")],
             _ap_back_btn("ap_user_mgmt"),
         ])
         await update.message.reply_text(msg_text, reply_markup=kb)
@@ -17806,8 +17806,8 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
             pending["step"] = "iv_choice"
             ADMIN_PENDING[user.id] = pending
             kbd = InlineKeyboardMarkup([[
-                InlineKeyboardButton("🎲 Random IVs", callback_data="ap_give_iv_random"),
-                InlineKeyboardButton("✏️ Custom IVs", callback_data="ap_give_iv_custom"),
+                InlineKeyboardButton("Random IVs", callback_data="ap_give_iv_random"),
+                InlineKeyboardButton("Custom IVs", callback_data="ap_give_iv_custom"),
             ]])
             await update.message.reply_text(f"Nature: {nature}\n\nIV Generation:", reply_markup=kbd)
             return
@@ -19009,8 +19009,8 @@ def _nc_challenge_text(data: dict) -> str:
 
 def _nc_challenge_kbd(battle_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ Accept", callback_data=f"nc_accept:{battle_id}"),
-         InlineKeyboardButton("❌ Decline", callback_data=f"nc_decline:{battle_id}")],
+        [InlineKeyboardButton("Accept", callback_data=f"nc_accept:{battle_id}"),
+         InlineKeyboardButton("Decline", callback_data=f"nc_decline:{battle_id}")],
         [InlineKeyboardButton("Settings", callback_data=f"nc_settings:{battle_id}")]
     ])
 
@@ -19573,9 +19573,9 @@ def _nc_battle_kbd(battle_id: str, data: dict) -> InlineKeyboardMarkup:
     if bs_draw_req and bs_draw_req != turn_id:
         draw_label = "🤝 Accept Draw"
     action_row = [
-        InlineKeyboardButton("🔄 Switch",  callback_data=f"nc_switch_menu:{battle_id}"),
+        InlineKeyboardButton("Switch",  callback_data=f"nc_switch_menu:{battle_id}"),
         InlineKeyboardButton(draw_label,   callback_data=f"nc_draw:{battle_id}"),
-        InlineKeyboardButton("🏳 Forfeit", callback_data=f"nc_forfeit:{battle_id}"),
+        InlineKeyboardButton("Forfeit", callback_data=f"nc_forfeit:{battle_id}"),
     ]
     rows.append(action_row)
     return InlineKeyboardMarkup(rows)
@@ -19604,13 +19604,13 @@ def _nc_switch_kbd(battle_id: str, data: dict, for_player_id: int, forced: bool 
     active_idx = bs.get("active1" if is_p1 else "active2", 0)
     fainted = set(bs.get("fainted1" if is_p1 else "fainted2", []))
 
-    rows = [[InlineKeyboardButton("👁 View Team", callback_data=f"nc_viewteam:{battle_id}")]]
+    rows = [[InlineKeyboardButton("View Team", callback_data=f"nc_viewteam:{battle_id}")]]
     btns = []
     for i, pkmn in enumerate(team):
         if i == active_idx and not forced:
             btns.append(InlineKeyboardButton(" ", callback_data="nc_noop"))
         elif i in fainted or is_pokemon_in_camp(pkmn.get("db_id", 0)):
-            btns.append(InlineKeyboardButton(f"❌{i+1}", callback_data="nc_noop"))
+            btns.append(InlineKeyboardButton(f"[{i+1}]", callback_data="nc_noop"))
         else:
             btns.append(InlineKeyboardButton(str(i+1), callback_data=f"nc_switch:{battle_id}:{i}"))
         if len(btns) == 2:
@@ -19619,7 +19619,7 @@ def _nc_switch_kbd(battle_id: str, data: dict, for_player_id: int, forced: bool 
     if btns:
         rows.append(btns)
     if not forced:
-        rows.append([InlineKeyboardButton("⬅️ Back", callback_data=f"nc_switchback:{battle_id}")])
+        rows.append([InlineKeyboardButton("Back", callback_data=f"nc_switchback:{battle_id}")])
     return InlineKeyboardMarkup(rows)
 
 # ─── Team selection helpers ───────────────────────────────────────────────────
@@ -19658,7 +19658,7 @@ def _nc_team_select_kbd(battle_id: str, squad_pids: list, selected: list, player
     if row:
         rows.append(row)
     if len(selected) == size:
-        rows.append([InlineKeyboardButton("✅ Confirm Team", callback_data=f"nc_confirmteam:{battle_id}")])
+        rows.append([InlineKeyboardButton("Confirm Team", callback_data=f"nc_confirmteam:{battle_id}")])
     return InlineKeyboardMarkup(rows)
 
 # ─── Daily NovaRupee earning cap helper ──────────────────────────────────────
@@ -22047,7 +22047,7 @@ async def referral_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         f"⚠️ Each player can only be referred once."
     )
 
-    keyboard = [[InlineKeyboardButton("📨 Send to your friends", switch_inline_query=ref_link)]]
+    keyboard = [[InlineKeyboardButton("Send to your friends", switch_inline_query=ref_link)]]
     await update.message.reply_text(
         text,
         parse_mode="HTML",
@@ -24748,8 +24748,8 @@ async def nc_forfeit_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     await query.answer()
     kbd = InlineKeyboardMarkup([[
-        InlineKeyboardButton("✅ Yes", callback_data=f"nc_forfeit_yes:{battle_id}"),
-        InlineKeyboardButton("❌ No",  callback_data=f"nc_forfeit_no:{battle_id}")
+        InlineKeyboardButton("Yes", callback_data=f"nc_forfeit_yes:{battle_id}"),
+        InlineKeyboardButton("No",  callback_data=f"nc_forfeit_no:{battle_id}")
     ]])
     forfeit_caption = "🏳 <b>Are you sure you want to forfeit the battle?</b>"
     await _nc_update_battle_visual(context.bot, data, forfeit_caption, reply_markup=kbd)
@@ -25791,8 +25791,8 @@ def _rc_challenge_text(data: dict) -> str:
 
 def _rc_challenge_kbd(battle_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ Accept",  callback_data=f"rc_accept:{battle_id}"),
-         InlineKeyboardButton("❌ Decline", callback_data=f"rc_decline:{battle_id}")],
+        [InlineKeyboardButton("Accept",  callback_data=f"rc_accept:{battle_id}"),
+         InlineKeyboardButton("Decline", callback_data=f"rc_decline:{battle_id}")],
         [InlineKeyboardButton("Settings",   callback_data=f"rc_settings:{battle_id}")]
     ])
 
@@ -25953,9 +25953,9 @@ def _rc_battle_kbd(battle_id: str, data: dict) -> InlineKeyboardMarkup:
         draw_label = "🤝 Accept Draw"
 
     rows.append([
-        InlineKeyboardButton("🔄 Switch",  callback_data=f"nc_switch_menu:{battle_id}"),
+        InlineKeyboardButton("Switch",  callback_data=f"nc_switch_menu:{battle_id}"),
         InlineKeyboardButton(draw_label,   callback_data=f"nc_draw:{battle_id}"),
-        InlineKeyboardButton("🏳 Forfeit", callback_data=f"nc_forfeit:{battle_id}"),
+        InlineKeyboardButton("Forfeit", callback_data=f"nc_forfeit:{battle_id}"),
     ])
     return InlineKeyboardMarkup(rows)
 
@@ -26932,7 +26932,7 @@ async def rp_pkmn_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     pkmn      = team[pkmn_idx]
     detail_tx = _rpreview_pkmn_text(pkmn)
     back_kbd  = InlineKeyboardMarkup([[
-        InlineKeyboardButton("🔙 Back", callback_data=f"rp_back:{battle_id}:{owner_id}")
+        InlineKeyboardButton("Back", callback_data=f"rp_back:{battle_id}:{owner_id}")
     ]])
 
     await query.answer()
@@ -27179,7 +27179,7 @@ def _pokeballs_main_keyboard() -> InlineKeyboardMarkup:
 
 def _pokeballs_back_keyboard() -> InlineKeyboardMarkup:
     # Always construct fresh — never reuse
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data="pb_back")]])
+    return InlineKeyboardMarkup([[InlineKeyboardButton("Back", callback_data="pb_back")]])
 
 # Menu banner — reused for both the initial send and the Back action so the
 # message type is always a photo and edit_message_media works in both directions.
@@ -27548,7 +27548,7 @@ async def custom_poke_zeel_message_handler(update: Update, context: ContextTypes
         }
         state["step"] = "await_shiny"
         kbd = InlineKeyboardMarkup([[
-            InlineKeyboardButton("✨ Yes — Shiny", callback_data="cpz_shiny_yes"),
+            InlineKeyboardButton("Yes — Shiny", callback_data="cpz_shiny_yes"),
             InlineKeyboardButton("No", callback_data="cpz_shiny_no"),
         ]])
         await update.message.reply_text(
@@ -27586,7 +27586,7 @@ async def custom_poke_zeel_callback(update: Update, context: ContextTypes.DEFAUL
         state["step"] = "await_iv_choice"
         kbd = InlineKeyboardMarkup([[
             InlineKeyboardButton("?? Random IVs", callback_data="cpz_iv_random"),
-            InlineKeyboardButton("✏️ Custom IVs", callback_data="cpz_iv_custom"),
+            InlineKeyboardButton("Custom IVs", callback_data="cpz_iv_custom"),
         ]])
         await query.edit_message_text(
             f"✅ Nature saved: *{nature}*\n\n"
@@ -27603,7 +27603,7 @@ async def custom_poke_zeel_callback(update: Update, context: ContextTypes.DEFAUL
         state["step"] = "await_shiny"
         ivs = state["ivs"]
         kbd = InlineKeyboardMarkup([[
-            InlineKeyboardButton("✨ Yes — Shiny", callback_data="cpz_shiny_yes"),
+            InlineKeyboardButton("Yes — Shiny", callback_data="cpz_shiny_yes"),
             InlineKeyboardButton("No", callback_data="cpz_shiny_no"),
         ]])
         await query.edit_message_text(
@@ -29031,7 +29031,7 @@ def build_store_text_and_keyboard(user_id: int) -> tuple[str, InlineKeyboardMark
         days, hours = time_until_next_reset()
         text += f"{days} Days\n{hours} Hours"
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🔙 Back", callback_data=f"ts_close_{user_id}")]
+            [InlineKeyboardButton("Back", callback_data=f"ts_close_{user_id}")]
         ])
         return text, keyboard
 
@@ -29051,8 +29051,8 @@ def build_store_text_and_keyboard(user_id: int) -> tuple[str, InlineKeyboardMark
             btn_row = []
     if btn_row:
         rows.append(btn_row)
-    rows.append([InlineKeyboardButton("🔄 Refresh", callback_data=f"ts_open_{user_id}")])
-    rows.append([InlineKeyboardButton("🔙 Back", callback_data=f"ts_close_{user_id}")])
+    rows.append([InlineKeyboardButton("Refresh", callback_data=f"ts_open_{user_id}")])
+    rows.append([InlineKeyboardButton("Back", callback_data=f"ts_close_{user_id}")])
 
     return text, InlineKeyboardMarkup(rows)
 
@@ -29060,7 +29060,7 @@ def build_store_text_and_keyboard(user_id: int) -> tuple[str, InlineKeyboardMark
 def novamart_tm_button(user_id: int) -> InlineKeyboardMarkup:
     """The single button added below NovaMart's existing shop UI."""
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📀 TMs Store", callback_data=f"ts_open_{user_id}")]
+        [InlineKeyboardButton("TMs Store", callback_data=f"ts_open_{user_id}")]
     ])
 
 
@@ -29130,8 +29130,8 @@ async def build_tm_purchase_confirm_text(tm_number: int) -> str:
 def build_tm_purchase_confirm_keyboard(user_id: int, tm_number: int) -> InlineKeyboardMarkup:
     """Buy / Cancel buttons shown on the TM purchase confirmation screen."""
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton("✅ Buy",    callback_data=f"ts_pbuy_{user_id}_{tm_number}"),
-        InlineKeyboardButton("❌ Cancel", callback_data=f"ts_pcancel_{user_id}_{tm_number}"),
+        InlineKeyboardButton("Buy",    callback_data=f"ts_pbuy_{user_id}_{tm_number}"),
+        InlineKeyboardButton("Cancel", callback_data=f"ts_pcancel_{user_id}_{tm_number}"),
     ]])
 
 
@@ -29508,7 +29508,7 @@ def build_pokemon_select_ui(
             callback_data=f"tp_{user_id}_{tm_number}_{page}_{sort_mode}_{display_cycle[display_mode]}",
         ),
     ])
-    kbd.append([InlineKeyboardButton("🔙 Back", callback_data=f"tu_back_{user_id}_{tm_number}")])
+    kbd.append([InlineKeyboardButton("Back", callback_data=f"tu_back_{user_id}_{tm_number}")])
 
     return text, InlineKeyboardMarkup(kbd)
 
