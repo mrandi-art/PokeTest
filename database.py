@@ -58,8 +58,21 @@ DATABASE_URL = os.environ.get("DATABASE_URL") or os.environ.get("POKENOVA_DATABA
 
 if not DATABASE_URL:
     raise RuntimeError(
-        "DATABASE_URL (or POKENOVA_DATABASE_URL) environment variable is not set. "
-        "PokeNova now requires a PostgreSQL connection string — set it before starting the bot."
+        "\n\n"
+        "  DATABASE_URL is not set!\n"
+        "  PokeNova now uses PostgreSQL. Before starting the bot, run:\n\n"
+        "    export POKENOVA_DATABASE_URL='postgresql://user:password@host:5432/dbname'\n\n"
+        "  Get this URL from your Postgres host (Supabase → Settings → Database,\n"
+        "  Railway/Render → your project dashboard, etc.).\n"
+    )
+
+# Catch template placeholders like 'host:port/dbname' before psycopg2 gives a cryptic error.
+if "://user:password@" in DATABASE_URL or DATABASE_URL.endswith(":port/dbname"):
+    raise RuntimeError(
+        "\n\n"
+        "  POKENOVA_DATABASE_URL looks like the example template, not a real URL.\n"
+        "  Replace it with your actual Postgres connection string, e.g.:\n\n"
+        "    export POKENOVA_DATABASE_URL='postgresql://postgres:MYPASS@db.abc123.supabase.co:5432/postgres'\n"
     )
 
 _MIN_POOL_CONNS = int(os.environ.get("PG_POOL_MIN", "2"))
