@@ -7287,8 +7287,7 @@ def get_battle_keyboard(user_info, user_id: int | None = None, state: dict | Non
     already_dynamaxed = user_info.get("is_dynamaxed", False)
     dynamax_used = state.get("hunt_dynamax_used", False) if state else False
     has_band = state.get("user_has_dynamax_band", False) if state else False
-    _is_legendary_or_mythical_hunt = user_info.get("is_legendary", False) or user_info.get("is_mythical", False)
-    if user_id and not already_dynamaxed and not dynamax_used and has_band and not _is_legendary_or_mythical_hunt:
+    if user_id and not already_dynamaxed and not dynamax_used and has_band and is_dynamax_eligible(user_info):
         keyboard.append([InlineKeyboardButton("Dynamax", callback_data="bdynamax")])
 
     keyboard.append([
@@ -8608,8 +8607,8 @@ async def bdynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if not state.get("user_has_dynamax_band"):
         await query.answer("You need a Dynamax Band to Dynamax.", show_alert=True)
         return
-    if user_info.get("is_legendary") or user_info.get("is_mythical"):
-        await query.answer("Legendary and Mythical Pokémon cannot Dynamax.", show_alert=True)
+    if not is_dynamax_eligible(user_info):
+        await query.answer("This Pokémon cannot Dynamax.", show_alert=True)
         return
 
     await query.answer(f"{user_info['name']} is Dynamaxing!")
@@ -18725,6 +18724,7 @@ def _nc_create(battle_id, p1_id, p1_name, p2_id, p2_name, chat_id, msg_id) -> No
         "switch":         saved.get("switch",         True),
         "status_effects": saved.get("status_effects", True),
         "weather":        saved.get("weather",        True),
+        "dynamax":        saved.get("dynamax",         False),
     }
     conn = _nc_db()
     cur  = conn.cursor()
@@ -18822,6 +18822,169 @@ async def _nc_is_restricted(pokemon_id) -> bool:
         pass
     return False
 
+# ══════════════════════════════════════════════════════════════════════════
+# ═══════════════════════ DYNAMAX ELIGIBILITY SYSTEM ═════════════════════════
+# ══════════════════════════════════════════════════════════════════════════
+#
+# Only regular (non-legendary, non-mythical) Pokémon may Dynamax. This applies
+# everywhere Dynamax is offered: /hunt, /challenge, and /randomclash.
+#
+# The following are NEVER eligible to Dynamax:
+#   - Legendary Pokémon (sub-legendaries, box legendaries, cover legendaries,
+#     Tapus, Treasures of Ruin, the Loyal Three, etc.)
+#   - Mythical Pokémon
+#   - Ultra Beasts
+#   - Paradox Pokémon
+#   - Any Pokémon flagged is_legendary / is_mythical in the bot's data
+#
+# _DYNAMAX_INELIGIBLE_DEX is the single source of truth: a flattened union of
+# every Legendary/Mythical dex ID in REGION_DEX (the bot's own Pokémon
+# database) plus the Ultra Beast and Paradox ID sets already used elsewhere
+# in this file (GENCODE_ULTRA_BEAST_IDS / GENCODE_PARADOX_IDS), plus a small
+# set of IDs/species not yet reflected in those tables (Hisui legendaries
+# beyond Arceus, Paldea's box legendaries / Treasures of Ruin / Loyal Three,
+# Pecharunt, Meltan/Melmetal, Zeraora, Marshadow, Magearna, Volcanion,
+# Diancie, Hoopa, Zygarde, Zarude, Necrozma family, Cosmog family, Solgaleo/
+# Lunala, the full Ultra Beast roster, and the Gen 9 Paradox Pokémon
+# including Walking Wake / Iron Leaves).
+#
+# Built once at import time — cheap, static, and synchronous so it can be
+# used directly inside the (non-async) keyboard-building functions where
+# Dynamax buttons are rendered.
+
+def _dynamax_ineligible_dex_pool() -> set:
+    """Union of every dex ID that must never be allowed to Dynamax, built
+    from REGION_DEX (Legendary/Mythical) plus the Ultra Beast / Paradox
+    pools already defined elsewhere in this file, plus IDs not yet covered
+    by those tables."""
+    ids: set = set()
+    for region_data in REGION_DEX.values():
+        ids.update(region_data.get("legendary", []))
+        ids.update(region_data.get("mythical", []))
+    ids.update(GENCODE_ULTRA_BEAST_IDS)
+    ids.update(GENCODE_PARADOX_IDS)
+    ids.update(_NC_RESTRICTED_DEX)
+
+    # ── Explicit supplemental IDs (not fully covered by the tables above) ──
+    ids.update({
+        # Ultra Beasts not already listed above (Poipole line, Stakataka,
+        # Blacephalon, Nihilego's neighbors).
+        803, 804, 805, 806,
+        # Melmetal/Meltan (mythical).
+        808, 809,
+        # Zarude (mythical).
+        893,
+        # Gen 9 Paradox Pokémon + box legendaries/Treasures of Ruin/Loyal
+        # Three + late mythicals not yet reflected in REGION_DEX/GENCODE_*.
+        984, 985, 986, 987, 988, 989, 990, 991, 992, 993, 994, 995,
+        1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010,
+        1014, 1015, 1016, 1017,   # Wo-Chien, Chien-Pao, Ting-Lu, Chi-Yu
+        1020, 1021, 1022, 1023,   # Walking Wake, Iron Leaves, Indigo Disk Paradox
+        1024,                     # Pecharunt (mythical)
+        1025,                     # Ogerpon (mythical)
+    })
+    return ids
+
+
+_DYNAMAX_INELIGIBLE_DEX: set = _dynamax_ineligible_dex_pool()
+
+# Species names (lowercase, no form suffix) that must never Dynamax even when
+# looked up by name only (e.g. a form-slug team entry with dex_id=None, such
+# as "giratina-origin" or "zacian-crowned"). Covers the same roster as
+# _DYNAMAX_INELIGIBLE_DEX plus alternate-form name stems.
+_DYNAMAX_INELIGIBLE_NAMES: set = {
+    "mewtwo", "mew",
+    "articuno", "zapdos", "moltres",
+    "raikou", "entei", "suicune", "lugia", "ho-oh", "celebi",
+    "regirock", "regice", "registeel", "latias", "latios",
+    "kyogre", "groudon", "rayquaza", "jirachi", "deoxys",
+    "uxie", "mesprit", "azelf", "dialga", "palkia", "heatran",
+    "regigigas", "giratina", "cresselia", "phione", "manaphy",
+    "darkrai", "shaymin", "arceus",
+    "victini", "cobalion", "terrakion", "virizion",
+    "tornadus", "thundurus", "reshiram", "zekrom", "landorus",
+    "kyurem", "keldeo", "meloetta", "genesect",
+    "xerneas", "yveltal", "zygarde", "diancie", "hoopa", "volcanion",
+    "tapu koko", "tapu lele", "tapu bulu", "tapu fini",
+    "cosmog", "cosmoem", "solgaleo", "lunala", "necrozma",
+    "magearna", "marshadow", "zeraora",
+    "nihilego", "buzzwole", "pheromosa", "xurkitree", "celesteela",
+    "kartana", "guzzlord", "poipole", "naganadel", "stakataka",
+    "blacephalon",
+    "meltan", "melmetal", "zarude",
+    "zacian", "zamazenta", "eternatus",
+    "kubfu", "urshifu", "regieleki", "regidrago",
+    "glastrier", "spectrier", "calyrex",
+    "enamorus",
+    "great tusk", "iron treads", "scream tail", "iron bundle",
+    "brute bonnet", "iron hands", "flutter mane", "iron jugulis",
+    "slither wing", "iron moth", "roaring moon", "iron valiant",
+    "walking wake", "iron leaves",
+    "wo-chien", "chien-pao", "ting-lu", "chi-yu",
+    "koraidon", "miraidon", "ogerpon", "terapagos", "pecharunt",
+}
+
+
+def _dynamax_species_stem(raw_name: str) -> str:
+    """Strip shiny marker / bracket tags / form suffixes so a team entry's
+    display name (e.g. 'Giratina-Origin', '✨ Zacian [Tag]') reduces to a
+    bare species stem for the name-based Dynamax eligibility fallback."""
+    name = _normalize_species_for_mega(raw_name)
+    # Drop a trailing "-form" style suffix (origin/crowned/etc.) so
+    # "giratina-origin" / "zacian-crowned" still match the base species.
+    name = re.split(
+        r"[-\s](origin|crowned|therian|incarnate|complete|10%|50%|ash|school|dawn|dusk|ultra|resolute|primal|mega)\b",
+        name
+    )[0]
+    return name.strip()
+
+
+def is_dynamax_eligible(pkmn: dict) -> bool:
+    """
+    The single source of truth for Dynamax eligibility, used by every
+    Dynamax button/callback across /hunt, /challenge, and /randomclash.
+
+    Only regular (non-legendary, non-mythical) Pokémon may Dynamax. Returns
+    False for Legendary, Mythical, Ultra Beast, and Paradox Pokémon,
+    regardless of how they're framed (cover legendary, sub-legendary, box
+    legendary, Tapu, Treasure of Ruin, Loyal Three, etc. — these are all
+    just Legendary/Mythical Pokémon under the hood).
+
+    Checks, in order:
+      1. Explicit is_legendary / is_mythical flags on the dict, if ever set.
+      2. The Pokémon's dex_id / id against _DYNAMAX_INELIGIBLE_DEX.
+      3. The Pokémon's name (species stem) against _DYNAMAX_INELIGIBLE_NAMES
+         — needed for form-slug entries (e.g. RandomClash Origin/Crowned
+         forms) that may not carry a resolvable numeric dex_id.
+
+    Accepts either a battle-side Pokémon dict (with dex_id/id + name) or is
+    otherwise permissive (defaults to eligible) if no identifying info is
+    present, so a lookup failure never silently blocks a normal Pokémon.
+    """
+    if not isinstance(pkmn, dict):
+        return True
+
+    if pkmn.get("is_legendary") or pkmn.get("is_mythical"):
+        return False
+
+    dex_id = pkmn.get("dex_id")
+    if dex_id is None:
+        dex_id = pkmn.get("id")
+    if dex_id is not None:
+        try:
+            if int(dex_id) in _DYNAMAX_INELIGIBLE_DEX:
+                return False
+        except (ValueError, TypeError):
+            pass
+
+    name = pkmn.get("name")
+    if name:
+        stem = _dynamax_species_stem(name)
+        if stem in _DYNAMAX_INELIGIBLE_NAMES:
+            return False
+
+    return True
+
 # ─── NC challenge UI builder ──────────────────────────────────────────────────
 
 def _nc_challenge_text(data: dict) -> str:
@@ -18861,6 +19024,7 @@ def _nc_settings_text(data: dict) -> str:
     sw = "ON" if s.get("switch") else "OFF"
     se = "ON" if s.get("status_effects", True) else "OFF"
     wt = "ON" if s.get("weather", True) else "OFF"
+    dm = "ON" if s.get("dynamax", False) else "OFF"
     sz = s.get("size", 6)
     mode_disp = _NC_MODE_DISPLAY.get(s.get("mode", "Open"), s.get("mode", "Open"))
     return (
@@ -18869,7 +19033,8 @@ def _nc_settings_text(data: dict) -> str:
         f"<b>Team Size:</b> <code>{sz}v{sz}</code>\n"
         f"<b>Switch:</b> <code>{sw}</code>\n"
         f"<b>Status Effects:</b> <code>{se}</code>\n"
-        f"<b>Weather:</b> <code>{wt}</code>\n\n"
+        f"<b>Weather:</b> <code>{wt}</code>\n"
+        f"<b>Dynamax:</b> <code>{dm}</code>\n\n"
         "<b>Configure the battle rules before starting.</b>"
     )
 
@@ -18877,6 +19042,7 @@ def _nc_settings_kbd(battle_id: str, s: dict) -> InlineKeyboardMarkup:
     sw_label = "Switch: On" if s.get("switch") else "Switch: Off"
     se_label = "Status Effects: On" if s.get("status_effects", True) else "Status Effects: Off"
     wt_label = "Weather: On" if s.get("weather", True) else "Weather: Off"
+    dm_label = "Dynamax: On" if s.get("dynamax", False) else "Dynamax: Off"
 
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("Open", callback_data=f"nc_mode:{battle_id}:Open"),
@@ -18892,6 +19058,7 @@ def _nc_settings_kbd(battle_id: str, s: dict) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(sw_label, callback_data=f"nc_sw:{battle_id}")],
         [InlineKeyboardButton(se_label, callback_data=f"nc_se:{battle_id}")],
         [InlineKeyboardButton(wt_label, callback_data=f"nc_wt:{battle_id}")],
+        [InlineKeyboardButton(dm_label, callback_data=f"nc_dm:{battle_id}")],
         [InlineKeyboardButton("Reset", callback_data=f"nc_reset:{battle_id}"),
          InlineKeyboardButton("Save",  callback_data=f"nc_save:{battle_id}"),
          InlineKeyboardButton("Back",  callback_data=f"nc_saveback:{battle_id}")],
@@ -19394,10 +19561,11 @@ def _nc_battle_kbd(battle_id: str, data: dict) -> InlineKeyboardMarkup:
     # _dynamax_already_used() checks both the Dynamax flag and the
     # Mega/transform flag, so only ONE major transformation per trainer per
     # battle is ever possible.
-    if current_pkmn and not current_pkmn.get("is_dynamaxed") and not _dynamax_already_used(data, turn_id):
+    dynamax_enabled = data["settings"].get("dynamax", False)
+    if (dynamax_enabled and current_pkmn and not current_pkmn.get("is_dynamaxed")
+            and not _dynamax_already_used(data, turn_id)):
         band_key = "p1_has_dynamax_band" if turn_id == data["p1_id"] else "p2_has_dynamax_band"
-        _is_leg_myth = current_pkmn.get("is_legendary", False) or current_pkmn.get("is_mythical", False)
-        if bs.get(band_key) and not _is_leg_myth:
+        if bs.get(band_key) and is_dynamax_eligible(current_pkmn):
             rows.append([InlineKeyboardButton("Dynamax", callback_data=f"nc_dynamax:{battle_id}")])
 
     draw_label = "🤝 Draw"
@@ -22587,6 +22755,32 @@ async def nc_wt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
 
+async def nc_dm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Toggle the Dynamax setting for a pending /challenge battle.
+
+    When OFF, neither player may Dynamax during the battle and the Dynamax
+    button is never shown. When ON, eligible Pokémon (regular, non-legendary/
+    mythical/Ultra Beast/Paradox) may Dynamax normally, subject to the usual
+    Dynamax Band + one-per-battle + Mega-exclusivity rules."""
+    query     = update.callback_query
+    user      = query.from_user
+    battle_id = query.data.split(":")[1]
+    data      = _nc_load(battle_id)
+
+    if not data or user.id != data["p1_id"]:
+        await query.answer("Not allowed.", show_alert=True)
+        return
+
+    data["settings"]["dynamax"] = not data["settings"].get("dynamax", False)
+    _nc_save(battle_id, data)
+    dm = "ON" if data["settings"]["dynamax"] else "OFF"
+    await query.answer(f"Dynamax set to {dm}")
+    await query.edit_message_text(
+        _nc_settings_text(data), parse_mode="HTML",
+        reply_markup=_nc_settings_kbd(battle_id, data["settings"])
+    )
+
+
 async def nc_save_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Permanently save current NovaClash settings as the challenger's defaults.
     Does NOT return to the challenge screen — stays on the settings page."""
@@ -22673,6 +22867,7 @@ async def nc_reset_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         "switch":         saved.get("switch",         True),
         "status_effects": saved.get("status_effects", True),
         "weather":        saved.get("weather",        True),
+        "dynamax":        saved.get("dynamax",         False),
     }
     _nc_save(battle_id, data)
     await query.answer("Settings Reset")
@@ -24041,6 +24236,14 @@ async def nc_dynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             await query.answer("You have already used Dynamax this battle.", show_alert=True)
         return
 
+    # ── Battle Settings guard ────────────────────────────────────────────────
+    # If Dynamax is OFF in this battle's settings, neither player may Dynamax,
+    # even if this callback is somehow triggered (button should already be
+    # hidden — this is the server-side enforcement backing that).
+    if not data["settings"].get("dynamax", False):
+        await query.answer("Dynamax is disabled for this battle.", show_alert=True)
+        return
+
     is_p1   = (user.id == data["p1_id"])
     band_key = "p1_has_dynamax_band" if is_p1 else "p2_has_dynamax_band"
     if not bs.get(band_key):
@@ -24051,8 +24254,8 @@ async def nc_dynamax_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     atk_idx = bs["active1"] if is_p1 else bs["active2"]
     pkmn    = team[atk_idx]
 
-    if pkmn.get("is_legendary") or pkmn.get("is_mythical"):
-        await query.answer("Legendary and Mythical Pokémon cannot Dynamax.", show_alert=True)
+    if not is_dynamax_eligible(pkmn):
+        await query.answer("This Pokémon cannot Dynamax.", show_alert=True)
         return
 
     # ── SAFETY CHECK: fainted Pokémon must never Dynamax ────────────────────
@@ -25515,6 +25718,7 @@ def _rc_create(battle_id, p1_id, p1_name, p2_id, p2_name, chat_id, msg_id) -> No
         "status_effects": saved.get("status_effects", False),
         "weather":        saved.get("weather",        True),
         "mega":           saved.get("mega",           True),
+        "dynamax":        saved.get("dynamax",         False),
         "visuals":        saved.get("visuals",        True),
         "regions":        saved.get("regions",        _ALL_REGIONS[:]),
     }
@@ -25599,6 +25803,7 @@ def _rc_settings_text(data: dict) -> str:
     se = "ON" if s.get("status_effects", False) else "OFF"
     wt = "ON" if s.get("weather", True)        else "OFF"
     mg = "ON" if s.get("mega", True)           else "OFF"
+    dm = "ON" if s.get("dynamax", False)       else "OFF"
     vs = "ON" if s.get("visuals", True)        else "OFF"
     sz = s.get("size", 6)
     md = _RC_MODE_DISPLAY.get(s.get("mode", "0L"), s.get("mode", "0L"))
@@ -25612,6 +25817,7 @@ def _rc_settings_text(data: dict) -> str:
         f"<b>Status Effects:</b> {se}\n"
         f"<b>Weather:</b> {wt}\n"
         f"<b>Mega:</b> {mg}\n"
+        f"<b>Dynamax:</b> {dm}\n"
         f"<b>Visuals:</b> {vs}\n"
         f"<b>Regions:</b> {reg_display}\n\n"
         "<b>Configure the battle rules before starting.</b>"
@@ -25633,6 +25839,7 @@ def _rc_settings_kbd(battle_id: str, s: dict) -> InlineKeyboardMarkup:
          InlineKeyboardButton("Toggle Status",  callback_data=f"rc_se:{battle_id}")],
         [InlineKeyboardButton("Toggle Weather", callback_data=f"rc_wt:{battle_id}"),
          InlineKeyboardButton("Toggle Mega",    callback_data=f"rc_mg:{battle_id}")],
+        [InlineKeyboardButton("Toggle Dynamax", callback_data=f"rc_dm:{battle_id}")],
         [InlineKeyboardButton("Toggle Visuals", callback_data=f"rc_vs:{battle_id}")],
         [InlineKeyboardButton("Select Regions", callback_data=f"rc_regions:{battle_id}")],
         [InlineKeyboardButton("Reset", callback_data=f"rc_reset:{battle_id}"),
@@ -25731,11 +25938,14 @@ def _rc_battle_kbd(battle_id: str, data: dict) -> InlineKeyboardMarkup:
 
     # ── Dynamax button ──────────────────────────────────────────────────────
     # Mutually exclusive with Mega Evolution (and Special Form) — see
-    # _dynamax_already_used(), which checks both flags.
-    if current_pkmn and not current_pkmn.get("is_dynamaxed") and not _dynamax_already_used(data, turn_id):
+    # _dynamax_already_used(), which checks both flags. Also gated on the
+    # battle's Dynamax setting (Battle Settings toggle) and on eligibility
+    # (only regular, non-legendary/mythical/UB/Paradox Pokémon may Dynamax).
+    rc_dynamax_enabled = data["settings"].get("dynamax", False)
+    if (rc_dynamax_enabled and current_pkmn and not current_pkmn.get("is_dynamaxed")
+            and not _dynamax_already_used(data, turn_id)):
         band_key = "p1_has_dynamax_band" if turn_id == data["p1_id"] else "p2_has_dynamax_band"
-        _is_leg_myth_rc = current_pkmn.get("is_legendary", False) or current_pkmn.get("is_mythical", False)
-        if bs.get(band_key) and not _is_leg_myth_rc:
+        if bs.get(band_key) and is_dynamax_eligible(current_pkmn):
             rows.append([InlineKeyboardButton("Dynamax", callback_data=f"nc_dynamax:{battle_id}")])
     draw_label = "🤝 Draw"
     bs_draw_req = bs.get("draw_request")
@@ -26230,6 +26440,30 @@ async def rc_mg_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
 
+async def rc_dm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Toggle the Dynamax setting for a pending /randomclash battle.
+
+    When OFF, neither player may Dynamax during the battle and the Dynamax
+    button is never shown. When ON, eligible Pokémon (regular, non-legendary/
+    mythical/Ultra Beast/Paradox) may Dynamax normally, subject to the usual
+    Dynamax Band + one-per-battle + Mega-exclusivity rules."""
+    query     = update.callback_query
+    user      = query.from_user
+    battle_id = query.data.split(":")[1]
+    data      = _nc_load(battle_id)
+
+    if not data or user.id != data["p1_id"]:
+        await query.answer("Not allowed.", show_alert=True); return
+
+    data["settings"]["dynamax"] = not data["settings"].get("dynamax", False)
+    _nc_save(battle_id, data)
+    await query.answer(f"Dynamax set to {'ON' if data['settings']['dynamax'] else 'OFF'}")
+    await query.edit_message_text(
+        _rc_settings_text(data), parse_mode="HTML",
+        reply_markup=_rc_settings_kbd(battle_id, data["settings"])
+    )
+
+
 async def rc_vs_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Toggle battle visuals on/off."""
     query     = update.callback_query
@@ -26385,6 +26619,7 @@ async def rc_reset_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         "status_effects": saved.get("status_effects", False),
         "weather":        saved.get("weather",        True),
         "mega":           saved.get("mega",           True),
+        "dynamax":        saved.get("dynamax",         False),
         "visuals":        saved.get("visuals",        True),
         "regions":        saved.get("regions",        _ALL_REGIONS[:]),
     }
@@ -30704,6 +30939,7 @@ def main() -> None:
     application.add_handler(CallbackQueryHandler(rc_se_callback,         pattern="^rc_se:"))
     application.add_handler(CallbackQueryHandler(rc_wt_callback,         pattern="^rc_wt:"))
     application.add_handler(CallbackQueryHandler(rc_mg_callback,         pattern="^rc_mg:"))
+    application.add_handler(CallbackQueryHandler(rc_dm_callback,         pattern="^rc_dm:"))
     application.add_handler(CallbackQueryHandler(rc_vs_callback,         pattern="^rc_vs:"))
     application.add_handler(CallbackQueryHandler(rc_regions_callback,    pattern="^rc_regions:"))
     application.add_handler(CallbackQueryHandler(rc_reg_toggle_callback, pattern="^rc_reg_toggle:"))
@@ -30735,6 +30971,7 @@ def main() -> None:
     application.add_handler(CallbackQueryHandler(nc_sw_callback,           pattern="^nc_sw:"))
     application.add_handler(CallbackQueryHandler(nc_se_callback,           pattern="^nc_se:"))
     application.add_handler(CallbackQueryHandler(nc_wt_callback,           pattern="^nc_wt:"))
+    application.add_handler(CallbackQueryHandler(nc_dm_callback,           pattern="^nc_dm:"))
     application.add_handler(CallbackQueryHandler(nc_save_callback,         pattern="^nc_save:"))
     application.add_handler(CallbackQueryHandler(nc_saveback_callback,     pattern="^nc_saveback:"))
     application.add_handler(CallbackQueryHandler(nc_reset_callback,        pattern="^nc_reset:"))
