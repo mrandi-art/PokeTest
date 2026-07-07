@@ -1,12 +1,12 @@
 import logging
 import re
-import database as sqlite3
+import sqlite3
 import asyncio
 import aiohttp
 import os
 import sys
 import subprocess
-import logging
+
 # ─────────────────────────────────────────────────────────────────────────
 # Global fix: disable Brotli ("br") in the default Accept-Encoding for every
 # aiohttp.ClientSession created anywhere in this file (there are ~17 raw
@@ -35,13 +35,6 @@ class _TunedClientSession(aiohttp.ClientSession):
         kwargs["headers"] = headers
         super().__init__(*args, **kwargs)
 
-logger = logging.getLogger()
-logger.setLevel(logging.DEBUG)
-formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-
-file_handler = logging.FileHandler('logs.txt')
-file_handler.setFormatter(formatter)
-logger.addHandler(file_handler)
 
 aiohttp.ClientSession = _TunedClientSession
 import random
@@ -14190,6 +14183,7 @@ async def setup_commands(application: Application) -> None:
         BotCommand("start", "Start the bot"),
         BotCommand("myinventory", "Check your inventory"),
         BotCommand("stats", "Check your Pokémon stats"),
+        BotCommand("mystats", "View your Trainer Card & battle stats"),
         BotCommand("hunt", "Explore through tall grass"),
         BotCommand("safari", "Enter the Safari Zone to hunt rare Pokémon"),
         BotCommand("exit", "Leave the Safari Zone"),
@@ -21282,6 +21276,314 @@ async def topexp_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 # ════════════════════════════════════ /MYSTATS COMMAND ════════════════════════════════════
+# ── Trainer Card (image) ─────────────────────────────────────────────────────────────────
+# Renders the /mystats Trainer Card on top of the fixed PokeNova template
+# (https://iili.io/CcOVmNa.jpg) using Pillow. The template's boxes/labels are
+# never redrawn or redesigned — only the blank value area of each existing
+# label box is filled in, the left character panel gets Ash's Showdown
+# trainer sprite, and the six POKÉMON: boxes get the active squad's front/
+# shiny sprites (or are left completely blank for empty slots).
+#
+# The template ships with 6 label boxes but the stats spec calls for 8
+# values, so REGION: and Started On: (the two boxes without a 1:1 stat of
+# their own) carry the two stats that would otherwise have nowhere to go;
+# every other box's label matches its value directly:
+#   NAME:        Trainer Name
+#   RANK:        Trainer Rank
+#   PokéDex:     National Pokédex (owned/total)
+#   REGION:      User ID
+#   WIN RATE:    Overall Win Rate + Total Wins
+#   Started On:  RandomClash Wins + RandomClash Win Rate
+#
+# All coordinates below were measured directly from the 1276x832 template
+# image (label box bands, the character panel border, and the 3x2 POKÉMON
+# grid lines).
+
+_TC_TEMPLATE_URL   = "https://iili.io/CcOVmNa.jpg"
+_TC_ASH_SPRITE_URL = "https://play.pokemonshowdown.com/sprites/trainers/ash.png"
+
+_TC_CHAR_BOX = (38, 144, 410, 796)          # Ash sprite panel interior (x0,y0,x1,y1)
+
+_TC_VALUE_X     = 600                        # value text always starts here...
+_TC_VALUE_RIGHT = 858                        # ...and must never cross this x
+
+_TC_LABEL_BOXES = {                          # label -> (box_top_y, box_bottom_y)
+    "name":       (265, 316),
+    "rank":       (334, 385),
+    "pokedex":    (402, 454),
+    "region":     (471, 522),
+    "winrate":    (540, 591),
+    "startedon":  (607, 660),
+}
+
+_TC_TEAM_COLS = [(903, 1068), (1083, 1250)]           # (x0, x1) for the 2 columns
+_TC_TEAM_ROWS = [(299, 458), (469, 629), (640, 802)]  # (y0, y1) for the 3 rows
+
+
+def _tc_species_slug(raw) -> str:
+    """Lightweight species-slug cleanup for Trainer Card sprite lookups.
+
+    Deliberately does NOT collapse Mega/Primal/Origin/Crowned/Gigantamax
+    display-name prefixes back to the base species the way
+    normalize_species_lookup_name() does for the Move Relearner — the
+    Trainer Card must show the exact form a Pokémon is stored as (regional,
+    Hisuian, Paldean, Galarian, Alolan, Rider forms, etc.), so any form
+    suffix already present in the stored pokemon_id slug is preserved as-is.
+    """
+    if raw is None:
+        return ""
+    s = str(raw).strip()
+    if not s:
+        return ""
+    try:
+        int(s)
+        return s  # numeric PokéAPI ids pass straight through
+    except ValueError:
+        pass
+    s = s.replace("\u2728", "").strip()              # strip shiny star
+    s = re.sub(r"\s*\[[^\]]*\]\s*$", "", s).strip()   # strip trailing [Tag]
+    s = s.lower().replace(" ", "-")
+    s = re.sub(r"-{2,}", "-", s).strip("-")
+    return s
+
+
+async def _tc_dex_id(pokemon_id_or_name) -> "int | None":
+    """Resolves a stored pokemon_id (species slug/name/number) to the numeric
+    PokéAPI id used to build front/shiny sprite URLs — going through the
+    same shared, persistent _cached_pokeapi_get gateway every other PokéAPI
+    lookup in the bot uses, so a species already fetched anywhere else in
+    the bot never costs a second network round-trip."""
+    slug = _tc_species_slug(pokemon_id_or_name)
+    if not slug:
+        return None
+    try:
+        return int(slug)
+    except ValueError:
+        pass
+    data = await _cached_pokeapi_get(f"https://pokeapi.co/api/v2/pokemon/{slug}")
+    if data and "id" in data:
+        return data["id"]
+    # Defensive fallback: if the raw stored slug itself isn't a valid PokéAPI
+    # name for some reason, try the base-species form (strips Mega/Primal/
+    # etc. prefixes) so the card can still show *something* rather than
+    # leaving an otherwise-valid team slot blank.
+    fallback = normalize_species_lookup_name(pokemon_id_or_name)
+    if fallback and fallback != slug:
+        data = await _cached_pokeapi_get(f"https://pokeapi.co/api/v2/pokemon/{fallback}")
+        if data and "id" in data:
+            return data["id"]
+    return None
+
+
+async def _tc_get_team_sprite(pokemon_id_or_name, is_shiny: bool):
+    """Downloads (via the bot's existing in-memory sprite cache) and decodes
+    the correct front battle sprite for one Trainer Card team slot. Returns a
+    Pillow RGBA Image, or None if the species/sprite could not be resolved —
+    callers must leave the slot blank in that case, never draw a placeholder."""
+    dex_id = await _tc_dex_id(pokemon_id_or_name)
+    if not dex_id:
+        return None
+    url = _nc_sprite_url(dex_id, back=False, shiny=is_shiny)
+    if not url:
+        return None
+    raw = await _cached_sprite_bytes(url)
+    if not raw and is_shiny:
+        # A handful of forms have no dedicated shiny sprite file — fall back
+        # to the normal sprite rather than dropping a shiny mon from the card.
+        raw = await _cached_sprite_bytes(_nc_sprite_url(dex_id, back=False, shiny=False))
+    if not raw:
+        return None
+    try:
+        import io as _io
+        from PIL import Image
+        return Image.open(_io.BytesIO(raw)).convert("RGBA")
+    except Exception as e:
+        logger.warning(f"[TrainerCard] Sprite decode failed for dex id {dex_id}: {e}")
+        return None
+
+
+def _tc_load_font(size: int, bold: bool = True):
+    """Loads a clean anti-aliased TrueType font, falling back gracefully
+    across a handful of common Linux font paths and finally to Pillow's own
+    bundled scalable default font so the card never fails to render text
+    purely because of missing system fonts."""
+    from PIL import ImageFont
+    candidates = (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+    ) if bold else (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    )
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size)
+        except Exception:
+            continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _tc_fit_text(draw, text: str, size: int, max_width: int, min_size: int = 11, bold: bool = True):
+    """Shrinks the font size until *text* fits within max_width; if it's
+    still too wide at min_size (pathologically long trainer names etc.) the
+    text itself is truncated with an ellipsis as a last resort so a value
+    can never spill outside its template box."""
+    size = max(size, min_size)
+    font = _tc_load_font(size, bold=bold)
+    while size > min_size and draw.textlength(text, font=font) > max_width:
+        size -= 1
+        font = _tc_load_font(size, bold=bold)
+    if draw.textlength(text, font=font) > max_width:
+        while text and draw.textlength(text + "…", font=font) > max_width:
+            text = text[:-1]
+        if text:
+            text = text + "…"
+    return font, text
+
+
+def _tc_draw_value(draw, text: str, x: int, box_top: int, box_bottom: int,
+                    size: int, max_width: int, fill=(255, 255, 255, 255), bold: bool = True) -> None:
+    """Draws *text* left-aligned at x, vertically centered within
+    [box_top, box_bottom], auto-shrinking/truncating so it never overflows
+    its template box."""
+    font, text = _tc_fit_text(draw, text, size, max_width, bold=bold)
+    bbox = draw.textbbox((0, 0), text, font=font)
+    text_h = bbox[3] - bbox[1]
+    y = box_top + (box_bottom - box_top - text_h) // 2 - bbox[1]
+    draw.text((x, y), text, font=font, fill=fill)
+
+
+def _tc_center_paste(canvas, sprite, box: tuple, pad: int = 10) -> None:
+    """Resizes *sprite* proportionally (high-quality LANCZOS) to fit within
+    *box* minus padding, then alpha-composites it centered — preserving
+    transparency instead of pasting an opaque rectangle."""
+    from PIL import Image
+    x0, y0, x1, y1 = box
+    max_w = max(1, (x1 - x0) - pad * 2)
+    max_h = max(1, (y1 - y0) - pad * 2)
+    s = sprite.copy()
+    s.thumbnail((max_w, max_h), Image.LANCZOS)
+    px = x0 + (x1 - x0 - s.width) // 2
+    py = y0 + (y1 - y0 - s.height) // 2
+    canvas.alpha_composite(s, (px, py))
+
+
+async def _get_active_team_for_card(user_id: int) -> list:
+    """Returns exactly 6 slots for the trainer's active squad:
+    [{"pokemon_id": ..., "shiny": bool} or None, ...]. Missing/empty slots
+    are None so the caller leaves that template box completely blank —
+    never a placeholder, never a question mark."""
+    squad = get_active_squad(user_id)
+    slots = [None] * 6
+    if not squad:
+        return slots
+    pokemon_ids = json.loads(squad[2] or "[]")
+    if not pokemon_ids:
+        return slots
+    conn = sqlite3.connect("trainers.db")
+    cursor = conn.cursor()
+    for i, pid in enumerate(pokemon_ids[:6]):
+        cursor.execute(
+            "SELECT pokemon_id, COALESCE(shiny, 0) FROM user_pokemon WHERE id = ? AND user_id = ?",
+            (pid, user_id)
+        )
+        row = cursor.fetchone()
+        if row:
+            slots[i] = {"pokemon_id": row[0], "shiny": bool(row[1])}
+    conn.close()
+    return slots
+
+
+async def build_trainer_card_image(
+    *,
+    trainer_name: str,
+    user_id: int,
+    rank_name: str,
+    owned_species: int,
+    total_species: int,
+    randomclash_wins: int,
+    randomclash_win_rate: int,
+    total_wins: int,
+    overall_win_rate: int,
+    team_slots: list,
+) -> "bytes | None":
+    """Builds the full Trainer Card JPEG for /mystats. Returns None on any
+    failure (missing Pillow, template unreachable, undecodable image, etc.)
+    so the caller can fall back to the plain-text stats message — /mystats
+    must never break because the image couldn't be generated."""
+    try:
+        import io as _io
+        from PIL import Image, ImageDraw
+    except ImportError as e:
+        logger.error(f"[TrainerCard] Pillow unavailable, cannot build card: {e}")
+        return None
+
+    # Template is fetched through the bot's existing sprite/image byte cache
+    # (in-memory, keyed by URL) — downloaded once, reused for every future
+    # /mystats call for any trainer, exactly like every other cached sprite.
+    template_bytes = await _cached_sprite_bytes(_TC_TEMPLATE_URL)
+    if not template_bytes:
+        logger.warning("[TrainerCard] Could not download template image")
+        return None
+
+    try:
+        canvas = Image.open(_io.BytesIO(template_bytes)).convert("RGBA")
+    except Exception as e:
+        logger.warning(f"[TrainerCard] Could not decode template image: {e}")
+        return None
+
+    draw = ImageDraw.Draw(canvas, "RGBA")
+    WHITE = (255, 255, 255, 255)
+    value_w = _TC_VALUE_RIGHT - _TC_VALUE_X
+
+    # ── Label-box values (see mapping note above the constants) ─────────────
+    top, bot = _TC_LABEL_BOXES["name"]
+    _tc_draw_value(draw, str(trainer_name), _TC_VALUE_X, top, bot, 24, value_w, fill=WHITE)
+
+    top, bot = _TC_LABEL_BOXES["rank"]
+    _tc_draw_value(draw, str(rank_name), _TC_VALUE_X, top, bot, 24, value_w, fill=WHITE)
+
+    top, bot = _TC_LABEL_BOXES["pokedex"]
+    _tc_draw_value(draw, f"{owned_species:,}/{total_species:,}", _TC_VALUE_X, top, bot, 24, value_w, fill=WHITE)
+
+    top, bot = _TC_LABEL_BOXES["region"]
+    _tc_draw_value(draw, f"#{user_id}", _TC_VALUE_X, top, bot, 24, value_w, fill=WHITE)
+
+    top, bot = _TC_LABEL_BOXES["winrate"]
+    _tc_draw_value(draw, f"{overall_win_rate}% ({total_wins:,} Wins)", _TC_VALUE_X, top, bot, 22, value_w, fill=WHITE)
+
+    top, bot = _TC_LABEL_BOXES["startedon"]
+    _tc_draw_value(draw, f"{randomclash_wins:,} Wins ({randomclash_win_rate}%)", _TC_VALUE_X, top, bot, 22, value_w, fill=WHITE)
+
+    # ── Ash sprite (character panel, left side) ─────────────────────────────
+    ash_bytes = await _cached_sprite_bytes(_TC_ASH_SPRITE_URL)
+    if ash_bytes:
+        try:
+            ash_img = Image.open(_io.BytesIO(ash_bytes)).convert("RGBA")
+            _tc_center_paste(canvas, ash_img, _TC_CHAR_BOX, pad=6)
+        except Exception as e:
+            logger.warning(f"[TrainerCard] Could not decode Ash sprite: {e}")
+
+    # ── Active team sprites (6 boxes, row-major: TL,TR / ML,MR / BL,BR) ─────
+    cells = [(cx0, cy0, cx1, cy1) for (cy0, cy1) in _TC_TEAM_ROWS for (cx0, cx1) in _TC_TEAM_COLS]
+    for i, cell in enumerate(cells):
+        slot = team_slots[i] if i < len(team_slots) else None
+        if not slot:
+            continue  # empty slot -- leave the box completely blank
+        sprite_img = await _tc_get_team_sprite(slot["pokemon_id"], slot["shiny"])
+        if sprite_img is None:
+            continue  # unresolvable sprite -- leave blank rather than guess
+        _tc_center_paste(canvas, sprite_img, cell, pad=14)
+
+    out = _io.BytesIO()
+    canvas.convert("RGB").save(out, format="JPEG", quality=92)
+    out.seek(0)
+    return out.getvalue()
+
 
 async def mystats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Shows the stats of the trainer who executed the command.
@@ -21343,7 +21645,38 @@ async def mystats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         f"✦ <b>Win Rate</b> : {overall_win_rate}%"
     )
 
-    await update.message.reply_text(text, parse_mode="HTML")
+    # ── Trainer Card image (best-effort — never blocks the text stats) ──────
+    # Any failure anywhere in the pipeline (template/sprite download,
+    # decoding, Pillow missing, etc.) falls back to the original plain-text
+    # reply so /mystats keeps working exactly as before.
+    image_bytes = None
+    try:
+        team_slots = await _get_active_team_for_card(user.id)
+        image_bytes = await build_trainer_card_image(
+            trainer_name=trainer_name,
+            user_id=user.id,
+            rank_name=rank_name,
+            owned_species=owned_species,
+            total_species=TOTAL_SPECIES,
+            randomclash_wins=randomclash_wins,
+            randomclash_win_rate=randomclash_win_rate,
+            total_wins=challenge_wins,
+            overall_win_rate=overall_win_rate,
+            team_slots=team_slots,
+        )
+    except Exception as e:
+        logger.error(f"[TrainerCard] Failed to build /mystats card image for user {user.id}: {e}")
+        image_bytes = None
+
+    if image_bytes:
+        import io as _io
+        await update.message.reply_photo(
+            photo=_io.BytesIO(image_bytes),
+            caption=text,
+            parse_mode="HTML",
+        )
+    else:
+        await update.message.reply_text(text, parse_mode="HTML")
 
 
 # ════════════════════════════════════ REFERRAL SYSTEM ════════════════════════════════════
@@ -30015,6 +30348,7 @@ async def high_iv_safari_cmd(update, context):
         f"✅ High IV Safari Event is now {state}\n"
         f"Safari IVs are back to normal."
     )
+
 
 def main() -> None:
     """Run the bot."""
