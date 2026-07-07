@@ -21317,7 +21317,7 @@ async def topexp_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 # grid lines).
 
 _TC_TEMPLATE_URL   = "https://iili.io/CcOVmNa.jpg"
-_TC_ASH_SPRITE_URL = "https://iili.io/Cc6KAzP.jpg"
+_TC_ASH_SPRITE_URL = "https://iili.io/Cc6e2yX.png"
 
 _TC_CHAR_BOX = (38, 144, 410, 796)          # Ash sprite panel interior (x0,y0,x1,y1)
 
