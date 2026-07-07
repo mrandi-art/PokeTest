@@ -6,7 +6,7 @@ import aiohttp
 import os
 import sys
 import subprocess
-
+import logging
 # ─────────────────────────────────────────────────────────────────────────
 # Global fix: disable Brotli ("br") in the default Accept-Encoding for every
 # aiohttp.ClientSession created anywhere in this file (there are ~17 raw
@@ -35,6 +35,13 @@ class _TunedClientSession(aiohttp.ClientSession):
         kwargs["headers"] = headers
         super().__init__(*args, **kwargs)
 
+logger = logging.getLogger()
+logger.setLevel(logging.DEBUG)
+formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+
+file_handler = logging.FileHandler('logs.txt')
+file_handler.setFormatter(formatter)
+logger.addHandler(file_handler)
 
 aiohttp.ClientSession = _TunedClientSession
 import random
@@ -30008,7 +30015,6 @@ async def high_iv_safari_cmd(update, context):
         f"✅ High IV Safari Event is now {state}\n"
         f"Safari IVs are back to normal."
     )
-
 
 def main() -> None:
     """Run the bot."""
