@@ -1774,7 +1774,7 @@ async def _camp_distribute_due_rewards(application: Application):
                         "ON CONFLICT(user_id, stone_name) DO UPDATE SET quantity = quantity + 1",
                         (user_id, mega_stone),
                     )
-                    reward_display += f"\n✨ <b>Mega Stone found!</b> {mega_stone} ×1"
+                    reward_display += f"\n<b>Mega Stone found!</b> {mega_stone} ×1"
 
                 remaining_schedule = [x for x in schedule if x > ts]
                 cursor.execute(
@@ -3415,7 +3415,7 @@ async def _prompt_next_move(context, pending_id: str) -> None:
             p["current_moves"] = current_moves  # keep in sync
             await context.bot.send_message(
                 chat_id=p["chat_id"],
-                text=f"✨ {p['pokemon_name']} learnt {mi['name'].replace('-', ' ').title()}!"
+                text=f"{p['pokemon_name']} learnt {mi['name'].replace('-', ' ').title()}!"
             )
             continue
 
@@ -3791,7 +3791,7 @@ async def ml_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         # Keep the in-memory entry in sync so _prompt_next_move can read it
         p_data["current_moves"] = live_moves
 
-        await query.edit_message_text(f"✨ {p_data['pokemon_name']} learnt {new_move_name.replace('-', ' ').title()}!")
+        await query.edit_message_text(f"{p_data['pokemon_name']} learnt {new_move_name.replace('-', ' ').title()}!")
 
         # Advance to the next move in the queue (if any)
         await _prompt_next_move(context, pending_id)
@@ -6030,7 +6030,7 @@ async def intro_continue_callback(update: Update, context: ContextTypes.DEFAULT_
     await query.edit_message_caption(
         caption=(
             "🎒 <u>Your Adventure Awaits!</u>\n\n"
-            "✨ <b>What is your Trainer Name?</b>\n\n"
+            "<b>What is your Trainer Name?</b>\n\n"
             "<i>Type your name below to begin your journey! 📝</i>"
         ),
         parse_mode="HTML",
@@ -12731,7 +12731,7 @@ async def _gencode_resolve_random_rewards(random_spec: dict, user_id: int, curso
             )
         )
         tag = "Random Legendary" if legendary else "Random Pokemon"
-        return f"✨ {mon['name']} (Lv. {mon['level']}) <i>({tag})</i>"
+        return f"{mon['name']} (Lv. {mon['level']}) <i>({tag})</i>"
 
     def grant_nr() -> str:
         amount = _gencode_roll_random_nr()
@@ -12969,7 +12969,7 @@ def build_redeem_success_msg(code: str, rewards: dict, random_lines: list[str] |
         emoji = BALL_EMOJIS.get(ball_type, "🎯")
         lines.append(f"{emoji} +{qty} {BALL_DISPLAY.get(ball_type, ball_type.capitalize())}")
     for stone_name, qty in rewards["stones"].items():
-        lines.append(f"🪨 +{qty} {stone_name}")
+        lines.append(f" +{qty} {stone_name}")
     if random_lines:
         lines.extend(random_lines)
     return "\n".join(lines)
@@ -21317,7 +21317,7 @@ async def topexp_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 # grid lines).
 
 _TC_TEMPLATE_URL   = "https://iili.io/CcOVmNa.jpg"
-_TC_ASH_SPRITE_URL = "https://play.pokemonshowdown.com/sprites/trainers/ash.png"
+_TC_ASH_SPRITE_URL = "https://iili.io/Cc6KAzP.jpg"
 
 _TC_CHAR_BOX = (38, 144, 410, 796)          # Ash sprite panel interior (x0,y0,x1,y1)
 
@@ -29561,7 +29561,7 @@ def _finish_teach(pending_id: str, slot_idx: int | None) -> str:
         # Shouldn't happen (checked earlier), but never silently corrupt state.
         logger.warning(f"[TM] consume failed post-learn for user={p['user_id']} tm={p['tm_number']}")
 
-    return f"✨ {p['pokemon_name'].title()} learnt {p['move_name']}!"
+    return f"{p['pokemon_name'].title()} learnt {p['move_name']}!"
 
 
 async def tm_learn_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
