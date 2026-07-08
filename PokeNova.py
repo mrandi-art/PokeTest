@@ -30057,6 +30057,44 @@ def _captcha_new_target() -> int:
     return random.randint(CAPTCHA_MIN_HUNTS, CAPTCHA_MAX_HUNTS)
 
 
+# ── Global on/off switch — hidden /captcha on|off admin command ────────────
+# Persisted in the same `bot_settings` key/value table the admin panel's
+# Maintenance Mode toggle already uses (see _ap_get_maintenance_mode /
+# _ap_set_maintenance_mode), so it lives in trainers.db and survives
+# restarts exactly the same way. Defaults to enabled (True) when the key
+# has never been set, which preserves the CAPTCHA system's original
+# always-on behavior for every existing deployment until an admin
+# explicitly sends /captcha off.
+def _captcha_get_enabled() -> bool:
+    """Whether the periodic anti-bot CAPTCHA challenge is currently turned
+    on. Defaults to True so a missing bot_settings table/row can never
+    silently disable verification."""
+    conn = _ap_db()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT value FROM bot_settings WHERE key = 'captcha_enabled'")
+        row = cur.fetchone()
+        conn.close()
+        if row is None:
+            return True
+        return row[0] == '1'
+    except Exception:
+        conn.close()
+        return True
+
+
+def _captcha_set_enabled(enabled: bool) -> None:
+    conn = _ap_db()
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO bot_settings (key, value) VALUES ('captcha_enabled', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        ('1' if enabled else '0',)
+    )
+    conn.commit()
+    conn.close()
+
+
 async def _captcha_build_composite(reference_id: int, candidate_ids: list) -> "bytes | None":
     """Download the reference sprite + 6 candidate sprites (via the bot's
     existing cached sprite downloader / shared aiohttp session — the same
@@ -30276,6 +30314,14 @@ async def _captcha_register_hunt(user_id: int, context: ContextTypes.DEFAULT_TYP
         # means the counter never starts one for them in the first place.
         logger.info(f"[CAPTCHA] Hunt skipped (admin exempt) | user={user_id}")
         return
+    if not _captcha_get_enabled():
+        # Hidden /captcha off switch: pause the whole counting system, not
+        # just the trigger. The hunt counter is left exactly where it is
+        # (not incremented, not reset) so /captcha on resumes the countdown
+        # from the same point instead of instantly firing a challenge for
+        # every trainer who quietly crossed their target while it was off.
+        logger.info(f"[CAPTCHA] Hunt skipped (captcha globally OFF via /captcha) | user={user_id}")
+        return
     try:
         state = _captcha_get_state(user_id)
         if state["active"]:
@@ -30304,6 +30350,74 @@ async def _captcha_register_hunt(user_id: int, context: ContextTypes.DEFAULT_TYP
         # invisible.
         logger.exception(f"[CAPTCHA] _captcha_register_hunt failed for user {user_id}")
         raise
+
+
+async def captcha_toggle_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Hidden admin-only command: /captcha <on/off>
+
+    Global kill switch for the anti-bot CAPTCHA / police verification
+    system, on top of the existing 45–50 hunt trigger:
+
+      /captcha off  → pauses the whole counting system. Trainers stop being
+                       sent the "spot the Pokémon" police check every 45–50
+                       hunts. Each trainer's persistent hunt counter is left
+                       exactly where it was — not incremented, not reset —
+                       so nothing is lost while it's off.
+      /captcha on   → resumes it. Counting picks back up from wherever it
+                       was paused, so trainers who were partway to their
+                       target simply continue toward it, same as before the
+                       command was ever used.
+      /captcha      → with no argument, just reports the current state.
+
+    This never touches an already-active verification — a trainer who was
+    mid-CAPTCHA when /captcha off was sent still has to answer it (or time
+    out / run out of attempts) exactly as normal; the switch only controls
+    whether NEW verifications get triggered going forward.
+
+    Not registered in set_my_commands, so it never appears in Telegram's
+    command menu — same "hidden" treatment as /dbreset, /rebuildcache, etc.
+    """
+    user = update.effective_user
+    if user.id not in ADMIN_IDS:
+        await update.message.reply_text("❌ You are not authorized to use this command.")
+        return
+
+    args = context.args or []
+    if not args:
+        state = "ON ✅" if _captcha_get_enabled() else "OFF ❌"
+        await update.message.reply_text(
+            f"🚔 CAPTCHA verification is currently: <b>{state}</b>\n\n"
+            "Usage: /captcha <on/off>",
+            parse_mode="HTML",
+        )
+        return
+
+    choice = args[0].strip().lower()
+    if choice not in ("on", "off"):
+        await update.message.reply_text("Usage: /captcha <on/off>")
+        return
+
+    enable = choice == "on"
+    _captcha_set_enabled(enable)
+    _ap_log(
+        user.id, user.first_name or str(user.id),
+        f"Turned CAPTCHA verification {'ON' if enable else 'OFF'}", None, None
+    )
+    logger.info(f"[CAPTCHA] Global switch set to {'ON' if enable else 'OFF'} by admin={user.id}")
+
+    if enable:
+        await update.message.reply_text(
+            "✅ CAPTCHA verification is now <b>ON</b>. Trainers will continue "
+            "to be sent police verification every 45–50 hunts.",
+            parse_mode="HTML",
+        )
+    else:
+        await update.message.reply_text(
+            "❌ CAPTCHA verification is now <b>OFF</b>. Trainers will stop "
+            "being sent police verification every 45–50 hunts until this "
+            "is turned back on.",
+            parse_mode="HTML",
+        )
 
 
 async def _captcha_succeed(user_id: int) -> None:
@@ -30736,6 +30850,8 @@ def main() -> None:
     application.add_handler(CommandHandler("close", close_menu))
     application.add_handler(CommandHandler("dbreset", dbreset))
     application.add_handler(CommandHandler("rebuildcache", rebuildcache_command))
+    # /captcha on|off (hidden) — global kill switch for the anti-bot CAPTCHA
+    application.add_handler(CommandHandler("captcha", captcha_toggle_command))
     application.add_handler(CommandHandler("addNovaRupee", add_nova_rupee))
     application.add_handler(CommandHandler("give", give_rupee))
     application.add_handler(CommandHandler("add_admin", promote))
