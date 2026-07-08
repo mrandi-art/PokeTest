@@ -16450,6 +16450,81 @@ async def git_pull_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     os.execv(sys.executable, [sys.executable, main_file])
 
 
+async def add_log_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/add_log — shows every admin-action log entry recorded against a
+    target trainer (NR added/removed, items given/removed, Pokémon given,
+    exp/rank changes, bans, etc.) — i.e. everything admin commands have
+    ever done to that account. OWNER_IDS only.
+
+    Target resolution (either works):
+      - Reply to the target's message with /add_log
+      - /add_log <telegram_id>
+    """
+    user = update.effective_user
+    if user.id not in OWNER_IDS:
+        await update.message.reply_text("❌ Only the bot owner can use /add_log.")
+        return
+
+    target_id = None
+
+    # ── Resolve target: reply takes priority, then a typed ID argument ──────
+    if update.message.reply_to_message and update.message.reply_to_message.from_user:
+        target_id = update.message.reply_to_message.from_user.id
+    elif context.args:
+        try:
+            target_id = int(context.args[0])
+        except ValueError:
+            await update.message.reply_text("❌ Provide a valid numeric Telegram ID, or reply to the trainer's message.")
+            return
+
+    if target_id is None:
+        await update.message.reply_text(
+            "Usage:\n"
+            "• Reply to a trainer's message with /add_log\n"
+            "• Or: /add_log <telegram_id>"
+        )
+        return
+
+    info = _ap_get_trainer_full(target_id)
+    display_name = info["trainer_name"] if info and info.get("trainer_name") else str(target_id)
+
+    conn = _ap_db()
+    cur = conn.cursor()
+    cur.execute(
+        """SELECT admin_name, action, logged_at
+           FROM admin_logs
+           WHERE target_id = ?
+           ORDER BY id DESC
+           LIMIT 50""",
+        (target_id,)
+    )
+    rows = cur.fetchall()
+    cur.execute("SELECT COUNT(*) FROM admin_logs WHERE target_id = ?", (target_id,))
+    total = cur.fetchone()[0]
+    conn.close()
+
+    if not rows:
+        await update.message.reply_text(f"📜 No admin-action log entries found for {display_name} (ID: {target_id}).")
+        return
+
+    lines = [f"📜 <b>Admin action log — {display_name}</b> (ID: {target_id})"]
+    if total > len(rows):
+        lines.append(f"Showing latest {len(rows)} of {total} total entries.\n")
+    else:
+        lines.append(f"{total} entr{'y' if total == 1 else 'ies'} total.\n")
+
+    for admin_name, action, logged_at in rows:
+        lines.append(f"• <code>{logged_at}</code> — <b>{admin_name}</b>: {action}")
+
+    text = "\n".join(lines)
+    # Telegram message length safety — admin_logs entries are short, but
+    # 50 rows could still theoretically exceed the 4096 char limit.
+    if len(text) > 4000:
+        text = text[:3990] + "\n… (truncated)"
+
+    await update.message.reply_text(text, parse_mode="HTML")
+
+
 # ── Main callback router ───────────────────────────────────────────────────────
 
 async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -30947,6 +31022,7 @@ def main() -> None:
     # ── Admin Panel Handlers ───────────────────────────────────────────────────
     application.add_handler(CommandHandler("admin", admin_panel_cmd))
     application.add_handler(CommandHandler("git_pull",       git_pull_cmd))
+    application.add_handler(CommandHandler("add_log",        add_log_cmd))
     application.add_handler(CommandHandler("high_iv_hunt",   high_iv_hunt_cmd))
     application.add_handler(CommandHandler("high_iv_safari", high_iv_safari_cmd))
     application.add_handler(CallbackQueryHandler(ap_callback, pattern="^ap_"))
