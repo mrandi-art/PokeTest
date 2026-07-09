@@ -243,7 +243,7 @@ def pokeapi_cache_init() -> None:
     erases anything — it only ever reads what's already on disk into memory,
     which is why bot restarts no longer rebuild the cache.
     """
-    conn = sqlite3.connect(POKEAPI_CACHE_DB_PATH)
+    conn = get_cache_db()
     cur = conn.cursor()
     cur.execute(
         """
@@ -268,7 +268,7 @@ def pokeapi_cache_init() -> None:
             except (TypeError, ValueError):
                 continue  # skip a corrupted row rather than fail startup
     finally:
-        conn.close()
+        pass  # connection reused (persistent)
     logger.info(f"[POKEAPI CACHE] Loaded {loaded} cached PokéAPI response(s) from disk ({POKEAPI_CACHE_DB_PATH}).")
 
 
@@ -290,7 +290,7 @@ def _pokeapi_cache_persist(url: str, data: dict) -> None:
     resource for the lifetime of the bot (unless an admin refreshes it)."""
     try:
         category, resource_key = _pokeapi_cache_category(url)
-        conn = sqlite3.connect(POKEAPI_CACHE_DB_PATH)
+        conn = get_cache_db()
         now = int(time.time())
         conn.execute(
             """
@@ -303,7 +303,7 @@ def _pokeapi_cache_persist(url: str, data: dict) -> None:
             (url, category, resource_key, json.dumps(data), now, now),
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
     except Exception as e:
         logger.error(f"[POKEAPI CACHE] Failed to persist {url}: {e}")
 
@@ -315,10 +315,10 @@ def _pokeapi_cache_delete(url: str) -> None:
     _POKEAPI_CACHE.pop(url, None)
     _MOVE_CACHE.pop(url, None)
     try:
-        conn = sqlite3.connect(POKEAPI_CACHE_DB_PATH)
+        conn = get_cache_db()
         conn.execute("DELETE FROM pokeapi_cache WHERE url = ?", (url,))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
     except Exception as e:
         logger.error(f"[POKEAPI CACHE] Failed to delete {url}: {e}")
 
@@ -327,13 +327,13 @@ def pokeapi_cache_stats() -> dict:
     """Returns {'total': int, 'by_category': {category: count}} for the
     /rebuildcache admin command."""
     try:
-        conn = sqlite3.connect(POKEAPI_CACHE_DB_PATH)
+        conn = get_cache_db()
         cur = conn.cursor()
         total = cur.execute("SELECT COUNT(*) FROM pokeapi_cache").fetchone()[0]
         by_cat = dict(cur.execute(
             "SELECT category, COUNT(*) FROM pokeapi_cache GROUP BY category ORDER BY COUNT(*) DESC"
         ).fetchall())
-        conn.close()
+        pass  # connection reused (persistent)
         return {"total": total, "by_category": by_cat}
     except Exception as e:
         logger.error(f"[POKEAPI CACHE] stats failed: {e}")
@@ -344,13 +344,13 @@ def _pokeapi_cache_find_urls(query: str) -> list[str]:
     """Find cached URLs whose resource_key matches `query` (case-insensitive
     substring) — used by /rebuildcache <name> to locate what to refresh."""
     try:
-        conn = sqlite3.connect(POKEAPI_CACHE_DB_PATH)
+        conn = get_cache_db()
         cur = conn.cursor()
         rows = cur.execute(
             "SELECT url FROM pokeapi_cache WHERE resource_key LIKE ?",
             (f"%{query.lower()}%",),
         ).fetchall()
-        conn.close()
+        pass  # connection reused (persistent)
         return [r[0] for r in rows]
     except Exception as e:
         logger.error(f"[POKEAPI CACHE] lookup failed for {query}: {e}")
@@ -589,7 +589,7 @@ async def check_and_notify_rank_up(
         prev_rank_name = TRAINER_RANKS[idx - 1][0]
         rank_name = TRAINER_RANKS[idx][0]
 
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         mega_stone_name = None
         try:
@@ -601,7 +601,7 @@ async def check_and_notify_rank_up(
             )
             if cursor.rowcount == 0:
                 # Already rewarded for this rank by a previous run — skip silently
-                conn.close()
+                pass  # connection reused (persistent)
                 continue
 
             if rank_name == "Nova Chosen":
@@ -612,10 +612,10 @@ async def check_and_notify_rank_up(
             conn.commit()
         except Exception as db_err:
             conn.rollback()
-            conn.close()
+            pass  # connection reused (persistent)
             logger.error(f"[rank_up] Reward grant failed for user {user_id} -> {rank_name}: {db_err}")
             continue
-        conn.close()
+        pass  # connection reused (persistent)
 
         # ── Build the rank-up message ───────────────────────────────────────
         if rank_name == "Nova Chosen":
@@ -768,14 +768,14 @@ def _safari_db_check_used(user_id: int) -> bool:
     """Return True if the trainer has already used their Safari visit today
     (based on the persistent DB record, not in-memory state)."""
     today = _safari_reset_date()
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT safari_last_cycle, safari_daily_used FROM users WHERE user_id = ?",
         (user_id,)
     )
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         return False
     last_cycle, daily_used = row
@@ -785,14 +785,14 @@ def _safari_db_check_used(user_id: int) -> bool:
 def _safari_db_mark_used(user_id: int) -> None:
     """Persistently record that the trainer used their Safari visit today."""
     today = _safari_reset_date()
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "UPDATE users SET safari_last_cycle = ?, safari_daily_used = 1 WHERE user_id = ?",
         (today, user_id)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 def _safari_session_save(user_id: int, context) -> None:
@@ -805,7 +805,7 @@ def _safari_session_save(user_id: int, context) -> None:
     region     = context.user_data.get("safari_region", "")
     balls      = context.user_data.get("safari_balls", 0)
     hunt_count = context.user_data.get("safari_hunt_count", 0)
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """UPDATE users
@@ -817,7 +817,7 @@ def _safari_session_save(user_id: int, context) -> None:
         (active, region, balls, hunt_count, user_id)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 def _safari_session_clear_db(user_id: int) -> None:
@@ -826,7 +826,7 @@ def _safari_session_clear_db(user_id: int) -> None:
     Call this when the Safari session ends normally (hunt limit / balls out / /exit).
     Does NOT clear the daily-use stamp — use _clear_safari_state_full for that.
     """
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """UPDATE users
@@ -838,7 +838,7 @@ def _safari_session_clear_db(user_id: int) -> None:
         (user_id,)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 def _safari_session_load_all_active() -> list[dict]:
@@ -847,7 +847,7 @@ def _safari_session_load_all_active() -> list[dict]:
     can be restored into context.user_data when they next interact.
     Returns a list of dicts with keys: user_id, region, balls, hunt_count.
     """
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT user_id, safari_session_region, safari_session_balls,
@@ -856,7 +856,7 @@ def _safari_session_load_all_active() -> list[dict]:
            WHERE safari_session_active = 1"""
     )
     rows = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
     return [
         {"user_id": r[0], "region": r[1], "balls": r[2], "hunt_count": r[3]}
         for r in rows
@@ -869,7 +869,7 @@ def _safari_session_restore_for_user(user_id: int) -> dict | None:
     Returns a dict with session data if the session is active, else None.
     This is called lazily when a user with a stored session first interacts.
     """
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT safari_session_active, safari_session_region,
@@ -878,7 +878,7 @@ def _safari_session_restore_for_user(user_id: int) -> dict | None:
         (user_id,)
     )
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row or not row[0]:
         return None
     active, region, balls, hunt_count = row
@@ -1519,7 +1519,7 @@ def _camp_remaining(seconds: int) -> str:
         return f"{mins}m"
 
 def _camp_get_pokemon_row(pokemon_id: int, user_id: int | None = None):
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     if user_id is None:
         cursor.execute(
@@ -1534,7 +1534,7 @@ def _camp_get_pokemon_row(pokemon_id: int, user_id: int | None = None):
             (pokemon_id, user_id),
         )
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     return row
 
 def is_pokemon_in_camp(pokemon_id: int) -> bool:
@@ -1545,7 +1545,7 @@ def _camp_name(pokemon_id: int, name: str) -> str:
     return f"{name} [In Camp]" if is_pokemon_in_camp(pokemon_id) else name
 
 def _camp_get_user_active(user_id: int):
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT user_id, camp_pokemon_id, camp_start_time, camp_end_time, camp_cooldown_end,
@@ -1554,7 +1554,7 @@ def _camp_get_user_active(user_id: int):
         (user_id,),
     )
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         return None
     data = {
@@ -1642,7 +1642,7 @@ async def _camp_send_discovery_dm(bot, user_id: int, caption: str):
 
 async def _camp_distribute_due_rewards(application: Application):
     now = _camp_now_ts()
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT user_id, camp_pokemon_id, camp_start_time, camp_end_time, camp_cooldown_end,
@@ -1651,7 +1651,7 @@ async def _camp_distribute_due_rewards(application: Application):
            WHERE camp_pokemon_id != 0 OR camp_cooldown_end != 0"""
     )
     users = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
 
     for row in users:
         user_id, camp_pokemon_id, camp_start_time, camp_end_time, camp_cooldown_end, schedule_json, gifts_given, last_gift_time, cooldown_notified = row
@@ -1674,7 +1674,7 @@ async def _camp_distribute_due_rewards(application: Application):
                 bond_gain = random.randint(300, 500)
                 new_bond = min(10000, (p_row[5] or 0) + bond_gain)
 
-                conn = sqlite3.connect("trainers.db")
+                conn = get_db()
                 cursor = conn.cursor()
                 cursor.execute(
                     "UPDATE user_pokemon SET in_camp = 0, camp_start_time = 0, camp_end_time = 0, pokemon_bond = ? WHERE id = ? AND user_id = ?",
@@ -1694,7 +1694,7 @@ async def _camp_distribute_due_rewards(application: Application):
                     (now + CAMP_COOLDOWN_SECONDS, user_id),
                 )
                 conn.commit()
-                conn.close()
+                pass  # connection reused (persistent)
                 await _camp_send_dm(application.bot, user_id, f"Your {pokemon_name} gained {bond_gain} Bond!\n\nNow you can use Camp again after a week.")
             continue
 
@@ -1715,7 +1715,7 @@ async def _camp_distribute_due_rewards(application: Application):
                     "pokeballs", "greatballs", "ultraballs", "repeatballs", "nestballs",
                     "duskballs", "candy", "berry", "vitamin", "boost", "nova_rupee"
                 ])
-                conn = sqlite3.connect("trainers.db")
+                conn = get_db()
                 cursor = conn.cursor()
                 if reward_kind == "pokeballs":
                     amt = random.randint(5, 25)
@@ -1782,7 +1782,7 @@ async def _camp_distribute_due_rewards(application: Application):
                     (json.dumps(remaining_schedule), ts, user_id),
                 )
                 conn.commit()
-                conn.close()
+                pass  # connection reused (persistent)
                 schedule = remaining_schedule
                 discovery_caption = (
                     f"🎉 <b><u>Discovery!</u></b>\n\n"
@@ -1795,11 +1795,11 @@ async def _camp_distribute_due_rewards(application: Application):
 
         if camp_cooldown_end and now >= camp_cooldown_end and not cooldown_notified:
             await _camp_send_dm(application.bot, user_id, "Your Camp cooldown is over!\n\nYou can now send another Pokémon to Camp.")
-            conn = sqlite3.connect("trainers.db")
+            conn = get_db()
             cursor = conn.cursor()
             cursor.execute("UPDATE users SET camp_cooldown_notified = 1 WHERE user_id = ?", (user_id,))
             conn.commit()
-            conn.close()
+            pass  # connection reused (persistent)
 
 async def camp_background_task(application: Application):
     while True:
@@ -2024,7 +2024,7 @@ async def camp_yes_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     end_ts = start_ts + CAMP_DURATION_SECONDS
     schedule = _camp_generate_schedule(start_ts)
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """UPDATE users
@@ -2039,7 +2039,7 @@ async def camp_yes_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         (start_ts, end_ts, pkmn_id, user.id),
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     # Camp Pokémon cannot remain inside battle squads — pull it out of every squad now.
     remove_pokemon_from_all_squads(user.id, pkmn_id)
@@ -2073,7 +2073,7 @@ async def leavecamp(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     p_row = _camp_get_pokemon_row(data["camp_pokemon_id"], user.id)
     pokemon_name = p_row[3] if p_row else "your Pokémon"
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("UPDATE user_pokemon SET in_camp = 0, camp_start_time = 0, camp_end_time = 0 WHERE id = ? AND user_id = ?", (data["camp_pokemon_id"], user.id))
     cursor.execute(
@@ -2085,7 +2085,7 @@ async def leavecamp(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         (_camp_now_ts() + CAMP_COOLDOWN_SECONDS, user.id),
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     context.user_data.pop(f"camp_selected_{user.id}", None)
     await update.message.reply_text(f"You took {pokemon_name} back from Camp.")
@@ -2310,11 +2310,11 @@ def tick_dynamax(pkmn_info: dict, current_hp: int) -> tuple[dict, int, bool]:
 
 async def _user_has_dynamax_band(user_id: int) -> bool:
     """Checks whether the trainer owns a Dynamax Band."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur = conn.cursor()
     cur.execute("SELECT COALESCE(has_dynamax_band, 0) FROM users WHERE user_id = ?", (user_id,))
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     return bool(row and row[0])
 
 
@@ -2489,10 +2489,10 @@ def init_db():
         """
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     # Apply the same logic to trainers.db
-    conn_trainers = sqlite3.connect("trainers.db")
+    conn_trainers = get_db()
     cursor_trainers = conn_trainers.cursor()
     cursor_trainers.execute(
         """
@@ -2990,7 +2990,7 @@ def init_db():
             pass
 
     conn_trainers.commit()
-    conn_trainers.close()
+    pass  # connection reused (persistent)
     # Initialize admin panel tables
     _ap_ensure_tables()
     # Run stone name migration (renames typo items, never loses ownership)
@@ -2998,39 +2998,39 @@ def init_db():
 
 def is_registered(user_id):
     """Checks if a user is already registered in the database."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT trainer_name FROM users WHERE user_id = ?", (user_id,))
     result = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     return result
 
 # ════════════════════════════════════ BATTLE LOCK HELPERS ════════════════════════════════════
 
 def _is_in_battle(user_id: int) -> bool:
     """Returns True if the trainer currently has an active wild battle lock."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT active_battle FROM users WHERE user_id = ?", (user_id,))
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     return bool(row and row[0])
 
 def _set_battle_lock(user_id: int) -> None:
     """Marks the trainer as being in an active battle (persistent, survives restarts)."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("UPDATE users SET active_battle = 1 WHERE user_id = ?", (user_id,))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 def _clear_battle_lock(user_id: int) -> None:
     """Clears the trainer's active battle lock so they can start new hunts."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("UPDATE users SET active_battle = 0 WHERE user_id = ?", (user_id,))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     # Also clean up in-memory battle tracking
     battle_last_activity.pop(user_id, None)
     battle_callback_last.pop(user_id, None)
@@ -3039,13 +3039,13 @@ def _clear_battle_lock(user_id: int) -> None:
 def _update_last_active(user_id: int) -> None:
     """Stamp the user's last_active time; used for DAU/WAU/MAU stats."""
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         conn.execute(
             "UPDATE users SET last_active = ? WHERE user_id = ?",
             (int(time.time()), user_id)
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
     except Exception:
         pass
 
@@ -3053,13 +3053,13 @@ def _update_last_active(user_id: int) -> None:
 def _log_battle_event(user_id: int, event_type: str = "wild") -> None:
     """Record a battle start for 'battles today' stat tracking."""
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         conn.execute(
             "INSERT INTO battle_events (user_id, event_type, created_at) VALUES (?,?,?)",
             (user_id, event_type, int(time.time()))
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
     except Exception:
         pass
 
@@ -3074,13 +3074,13 @@ def _log_battle_event(user_id: int, event_type: str = "wild") -> None:
 def _mystats_log_battle_played(user_id: int, kind: str) -> None:
     col = "challenge_battles" if kind == "challenge" else "randomclash_battles"
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         conn.execute(
             f"UPDATE users SET {col} = COALESCE({col}, 0) + 1 WHERE user_id = ?",
             (user_id,)
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
     except Exception:
         pass
 
@@ -3088,13 +3088,13 @@ def _mystats_log_battle_played(user_id: int, kind: str) -> None:
 def _mystats_log_battle_win(user_id: int, kind: str) -> None:
     col = "challenge_wins" if kind == "challenge" else "randomclash_wins"
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         conn.execute(
             f"UPDATE users SET {col} = COALESCE({col}, 0) + 1 WHERE user_id = ?",
             (user_id,)
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
     except Exception:
         pass
 
@@ -3118,7 +3118,7 @@ def _refresh_battle_activity(user_id: int) -> None:
 
 def ensure_active_pokemon(user_id):
     """Fallback migration to ensure player has active pokemon assigned from starter."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT active_pokemon_id, starter, starter_level FROM users WHERE user_id = ?", (user_id,))
     row = cursor.fetchone()
@@ -3134,7 +3134,7 @@ def ensure_active_pokemon(user_id):
         new_id = cursor.lastrowid
         cursor.execute("UPDATE users SET active_pokemon_id = ? WHERE user_id = ?", (new_id, user_id))
         conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 # ════════════════════════════════════ EXP, LEVEL UP & EVOLUTION MECHANICS ════════════════════════════════════
 
@@ -3250,7 +3250,7 @@ async def _execute_rank_drop(application: Application) -> None:
     # Minimum exp for each rank index (used to set trainer_exp to the floor of the new rank)
     rank_min_exp = {name: min_exp for name, min_exp, _ in TRAINER_RANKS}
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT user_id, trainer_name, username, COALESCE(trainer_exp, 0) FROM users "
@@ -3301,7 +3301,7 @@ async def _execute_rank_drop(application: Application) -> None:
             logger.warning(f"[rank_drop] Could not DM {user_id} ({trainer_name}): {dm_err}")
 
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     logger.info("[rank_drop] Monthly rank drop completed for all trainers.")
 
 # ════════════════════════════════════ END MONTHLY RANK DROP SYSTEM ════════════════════════════════════
@@ -3385,11 +3385,11 @@ async def _prompt_next_move(context, pending_id: str) -> None:
     p = PENDING_MOVES[pending_id]
 
     # Reload the live moveset from DB — never use a cached snapshot
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     c = conn.cursor()
     c.execute("SELECT moves FROM user_pokemon WHERE id = ?", (p["pokemon_db_id"],))
     row = c.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     current_moves: list = json.loads(row[0]) if row and row[0] else []
     p["current_moves"] = current_moves          # keep entry in sync
 
@@ -3406,12 +3406,12 @@ async def _prompt_next_move(context, pending_id: str) -> None:
             # Auto-learn — save immediately and loop to the next candidate
             current_moves.append(move_name)
             p["move_queue"].pop(0)
-            conn = sqlite3.connect("trainers.db")
+            conn = get_db()
             c = conn.cursor()
             c.execute("UPDATE user_pokemon SET moves = ? WHERE id = ?",
                       (json.dumps(current_moves), p["pokemon_db_id"]))
             conn.commit()
-            conn.close()
+            pass  # connection reused (persistent)
             p["current_moves"] = current_moves  # keep in sync
             await context.bot.send_message(
                 chat_id=p["chat_id"],
@@ -3561,7 +3561,7 @@ async def _grant_ev_yield(pokemon_db_id: int, wild_pokemon_id) -> None:
             return
 
         # Read current EVs
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cur = conn.cursor()
         cur.execute(
             "SELECT ev_hp, ev_atk, ev_def, ev_spa, ev_spd, ev_spe FROM user_pokemon WHERE id = ?",
@@ -3569,7 +3569,7 @@ async def _grant_ev_yield(pokemon_db_id: int, wild_pokemon_id) -> None:
         )
         row = cur.fetchone()
         if not row:
-            conn.close()
+            pass  # connection reused (persistent)
             return
 
         ev_cols = ["ev_hp", "ev_atk", "ev_def", "ev_spa", "ev_spd", "ev_spe"]
@@ -3598,7 +3598,7 @@ async def _grant_ev_yield(pokemon_db_id: int, wild_pokemon_id) -> None:
                 (*updates.values(), pokemon_db_id)
             )
             conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
     except Exception as e:
         logger.error(f"_grant_ev_yield error: {e}")
 
@@ -3609,13 +3609,13 @@ async def handle_exp_gain(user_id, pokemon_db_id, wild_lvl, rarity, context: Con
     Level 100 is an absolute cap: a Pokémon already at or above it must never
     gain EXP, level up, or trigger move/evolution checks again.
     """
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT pokemon_name, pokemon_id, level, exp, moves FROM user_pokemon WHERE id = ?", (pokemon_db_id,))
     row = cursor.fetchone()
 
     if not row:
-        conn.close()
+        pass  # connection reused (persistent)
         return 0
 
     pkmn_name, pkmn_api_id, current_lvl, current_exp, moves_json = row
@@ -3629,7 +3629,7 @@ async def handle_exp_gain(user_id, pokemon_db_id, wild_lvl, rarity, context: Con
                 (MAX_POKEMON_LEVEL, MAX_POKEMON_EXP, pokemon_db_id),
             )
             conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         return 0
 
     base_exp = wild_lvl * random.randint(15, 25)
@@ -3655,7 +3655,7 @@ async def handle_exp_gain(user_id, pokemon_db_id, wild_lvl, rarity, context: Con
 
     cursor.execute("UPDATE user_pokemon SET exp = ?, level = ? WHERE id = ?", (new_exp, new_lvl, pokemon_db_id))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     
     if level_ups > 0:
         await check_evolution_eligibility(pkmn_name, pkmn_api_id, new_lvl, context, chat_id)
@@ -3715,11 +3715,11 @@ async def ml_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         
     elif action == "mlyes":
         # Reload current moves from DB so the replace-UI is never stale
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         c = conn.cursor()
         c.execute("SELECT moves FROM user_pokemon WHERE id = ?", (p_data["pokemon_db_id"],))
         row = c.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         live_moves: list = json.loads(row[0]) if row and row[0] else []
         p_data["current_moves"] = live_moves  # sync in-memory entry
 
@@ -3771,7 +3771,7 @@ async def ml_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         new_move_name = p_data["new_move"]["name"]
 
         # Reload live moveset from DB — never rely on cached list
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         c = conn.cursor()
         c.execute("SELECT moves FROM user_pokemon WHERE id = ?", (p_data["pokemon_db_id"],))
         row = c.fetchone()
@@ -3786,7 +3786,7 @@ async def ml_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         c.execute("UPDATE user_pokemon SET moves = ? WHERE id = ?",
                   (json.dumps(live_moves), p_data["pokemon_db_id"]))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
 
         # Keep the in-memory entry in sync so _prompt_next_move can read it
         p_data["current_moves"] = live_moves
@@ -3803,21 +3803,21 @@ async def get_target_pokemon(user_id, search_args):
     if not search_args: return None, "Usage error"
     pokemon_name = " ".join(search_args).lower()
     
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT id, pokemon_name, level, ev_hp, ev_atk, ev_def, ev_spa, ev_spd, ev_spe, iv_hp, iv_atk, iv_def, iv_spa, iv_spd, iv_spe FROM user_pokemon WHERE user_id = ? AND LOWER(pokemon_name) = ? LIMIT 1", (user_id, pokemon_name))
     row = cursor.fetchone()
     
     if row:
         if is_pokemon_in_camp(row[0]):
-            conn.close()
+            pass  # connection reused (persistent)
             return None, "This Pokémon is in The Camp"
-        conn.close()
+        pass  # connection reused (persistent)
         return row, None
         
     cursor.execute("SELECT DISTINCT pokemon_name FROM user_pokemon WHERE user_id = ?", (user_id,))
     owned = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
     
     owned_list = [r[0].lower() for r in owned]
     matches = difflib.get_close_matches(pokemon_name, owned_list, n=1, cutoff=0.3)
@@ -3862,13 +3862,13 @@ def apply_boost(pkmn_id: int, stat_col: str, current_val: int, boosted_stats: li
         return current_val, boosted_stats, False, "IV is already at maximum (31)."
     new_val = current_val + 1
     new_boosted = boosted_stats + [stat_key]
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(f"UPDATE user_pokemon SET {stat_col} = ?, boosted_stats = ? WHERE id = ?",
                    (new_val, json.dumps(new_boosted), pkmn_id))
     cursor.execute("UPDATE users SET boost = boost - 1 WHERE user_id = ?", (user_id,))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     return new_val, new_boosted, True, None
 
 def apply_vitamin(pkmn_id: int, stat_col: str, current_val: int, all_evs: dict, user_id: int) -> tuple:
@@ -3886,12 +3886,12 @@ def apply_vitamin(pkmn_id: int, stat_col: str, current_val: int, all_evs: dict, 
     room_total = 510 - total
     actual_increase = min(10, room_in_stat, room_total)
     new_val = current_val + actual_increase
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(f"UPDATE user_pokemon SET {stat_col} = ? WHERE id = ?", (new_val, pkmn_id))
     cursor.execute("UPDATE users SET vitamin = vitamin - 1 WHERE user_id = ?", (user_id,))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     return actual_increase, new_val, True, None
 
 def apply_berry(pkmn_id: int, stat_col: str, current_val: int, user_id: int) -> tuple:
@@ -3903,12 +3903,12 @@ def apply_berry(pkmn_id: int, stat_col: str, current_val: int, user_id: int) -> 
         return 0, 0, False, "This stat's EVs are already at 0."
     actual_reduction = min(10, current_val)
     new_val = max(0, current_val - 10)
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(f"UPDATE user_pokemon SET {stat_col} = ? WHERE id = ?", (new_val, pkmn_id))
     cursor.execute("UPDATE users SET berry = berry - 1 WHERE user_id = ?", (user_id,))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     return actual_reduction, new_val, True, None
 
 # ─── IV/EV stat display mappings ────────────────────────────────────────────────
@@ -4080,7 +4080,7 @@ def _get_pkmn_iv_ev_row(pkmn_id: int, user_id: int):
     Fetches a pokemon's full IV/EV/boosted_stats row.
     Returns (pkmn_id, pk_name, level, ivs_dict, evs_dict, boosted_stats_list) or None.
     """
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT id, pokemon_name, level,
@@ -4091,7 +4091,7 @@ def _get_pkmn_iv_ev_row(pkmn_id: int, user_id: int):
         (pkmn_id, user_id)
     )
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         return None
     ivs = {"iv_hp": row[3] or 0, "iv_atk": row[4] or 0, "iv_def": row[5] or 0,
@@ -4118,11 +4118,11 @@ async def _execute_boost(query_or_msg, context, user_id: int, pkmn_db_id: int) -
     is_callback = hasattr(query_or_msg, "edit_message_text")
     send_text = query_or_msg.edit_message_text if is_callback else query_or_msg.message.reply_text
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT boost FROM users WHERE user_id = ?", (user_id,))
     res = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not res or (res[0] or 0) <= 0:
         await send_text("❌ You don't have any Boosts.")
         return
@@ -4154,11 +4154,11 @@ async def _execute_vitamin(query_or_msg, context, user_id: int, pkmn_db_id: int)
     is_callback = hasattr(query_or_msg, "edit_message_text")
     send_text = query_or_msg.edit_message_text if is_callback else query_or_msg.message.reply_text
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT vitamin FROM users WHERE user_id = ?", (user_id,))
     res = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not res or (res[0] or 0) <= 0:
         await send_text("❌ You don't have any Vitamins.")
         return
@@ -4186,11 +4186,11 @@ async def _execute_berry(query_or_msg, context, user_id: int, pkmn_db_id: int) -
     is_callback = hasattr(query_or_msg, "edit_message_text")
     send_text = query_or_msg.edit_message_text if is_callback else query_or_msg.message.reply_text
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT berry FROM users WHERE user_id = ?", (user_id,))
     res = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not res or (res[0] or 0) <= 0:
         await send_text("❌ You don't have any Berries.")
         return
@@ -4217,13 +4217,13 @@ async def _execute_candy(query_or_msg, context, user_id: int, pkmn_db_id: int) -
     is_callback = hasattr(query_or_msg, "edit_message_text")
     send_text = query_or_msg.edit_message_text if is_callback else query_or_msg.message.reply_text
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT candy FROM users WHERE user_id = ?", (user_id,))
     res = cursor.fetchone()
     cursor.execute("SELECT pokemon_name, level FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_db_id, user_id))
     p_row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not res or (res[0] or 0) <= 0:
         await send_text("❌ You don't have any Rare Candies.")
@@ -4256,12 +4256,12 @@ async def _execute_evolve(query_or_msg, context, user_id: int, pkmn_db_id: int) 
     is_callback = hasattr(query_or_msg, "edit_message_text")
     send_text = query_or_msg.edit_message_text if is_callback else query_or_msg.message.reply_text
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT id, pokemon_id, pokemon_name, level, COALESCE(shiny, 0) FROM user_pokemon WHERE id = ? AND user_id = ?",
                    (pkmn_db_id, user_id))
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not row:
         await send_text("❌ Pokémon not found.")
@@ -4344,12 +4344,12 @@ async def _execute_evolve(query_or_msg, context, user_id: int, pkmn_db_id: int) 
         except (ValueError, IndexError):
             dex_number = None
 
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute("UPDATE user_pokemon SET pokemon_id = ?, pokemon_name = ? WHERE id = ?",
                        (new_api_id, new_display_name, pkmn_db_id))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
 
         if dex_number:
             if is_shiny:
@@ -4387,11 +4387,11 @@ async def _execute_release_ask(query_or_msg, context, user_id: int, pkmn_db_id: 
     Works from callbacks (stats buttons) and plain messages (groups/DMs)."""
     is_callback = hasattr(query_or_msg, "edit_message_text")
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT pokemon_name, COALESCE(special_tag, '') FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_db_id, user_id))
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     async def _send(text, **kwargs):
         if is_callback:
@@ -4436,11 +4436,11 @@ async def _execute_squad_add(query_or_msg, context, user_id: int, pkmn_db_id: in
     sid, team_name, pokemon_ids_json, is_active = squad
     pokemon_ids = json.loads(pokemon_ids_json or "[]")
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT pokemon_name FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_db_id, user_id))
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not row:
         await send_text("❌ Pokémon not found.")
@@ -4488,11 +4488,11 @@ async def use_boost(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     # Check item availability first (fast-fail before showing selection UI)
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT boost FROM users WHERE user_id = ?", (user.id,))
     res = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not res or (res[0] or 0) <= 0:
         await update.message.reply_text("❌ You don't have any Boosts.")
         return
@@ -4535,16 +4535,16 @@ async def boost_stat_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     stat_col = parts[1]  # e.g. iv_hp
 
     # Security: verify ownership in DB
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT id FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_id, user.id))
     if not cursor.fetchone():
-        conn.close()
+        pass  # connection reused (persistent)
         await query.answer("❌ You don't own that Pokémon.", show_alert=True)
         return
     cursor.execute("SELECT boost FROM users WHERE user_id = ?", (user.id,))
     item_row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not item_row or (item_row[0] or 0) <= 0:
         await query.edit_message_text("❌ You don't have any Boosts left.")
@@ -4641,11 +4641,11 @@ async def use_vitamin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await update.message.reply_text("Usage: /vitamin <pokemon_name>")
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT vitamin FROM users WHERE user_id = ?", (user.id,))
     res = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not res or (res[0] or 0) <= 0:
         await update.message.reply_text("❌ You don't have any Vitamins.")
         return
@@ -4684,16 +4684,16 @@ async def vitamin_stat_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
     stat_col = parts[1]  # e.g. ev_hp
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT id FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_id, user.id))
     if not cursor.fetchone():
-        conn.close()
+        pass  # connection reused (persistent)
         await query.answer("❌ You don't own that Pokémon.", show_alert=True)
         return
     cursor.execute("SELECT vitamin FROM users WHERE user_id = ?", (user.id,))
     item_row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not item_row or (item_row[0] or 0) <= 0:
         await query.edit_message_text("❌ You don't have any Vitamins left.")
@@ -4792,11 +4792,11 @@ async def use_berry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text("Usage: /berry <pokemon_name>")
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT berry FROM users WHERE user_id = ?", (user.id,))
     res = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not res or (res[0] or 0) <= 0:
         await update.message.reply_text("❌ You don't have any Berries.")
         return
@@ -4835,16 +4835,16 @@ async def berry_stat_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     stat_col = parts[1]  # e.g. ev_hp
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT id FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_id, user.id))
     if not cursor.fetchone():
-        conn.close()
+        pass  # connection reused (persistent)
         await query.answer("❌ You don't own that Pokémon.", show_alert=True)
         return
     cursor.execute("SELECT berry FROM users WHERE user_id = ?", (user.id,))
     item_row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not item_row or (item_row[0] or 0) <= 0:
         await query.edit_message_text("❌ You don't have any Berries left.")
@@ -4932,11 +4932,11 @@ async def use_candy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text("Usage: /candy <pokemon_name>")
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT candy FROM users WHERE user_id = ?", (user.id,))
     res = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not res or (res[0] or 0) <= 0:
         await update.message.reply_text("❌ You don't have any Rare Candies.")
         return
@@ -4967,7 +4967,7 @@ async def candy_use_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     pkmn_id = parts[2]
     amount_requested = int(parts[3])
     
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     
     # Ownership guard: verify this Pokémon belongs to the clicker
@@ -4975,7 +4975,7 @@ async def candy_use_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     p_row = cursor.fetchone()
     
     if not p_row:
-        conn.close()
+        pass  # connection reused (persistent)
         # Could be stolen click — show ownership alert
         await query.answer("This menu belongs to another trainer.", show_alert=True)
         return
@@ -4983,7 +4983,7 @@ async def candy_use_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     pk_name, lvl, p_api_id, moves_json, exp = p_row
     
     if lvl >= MAX_POKEMON_LEVEL:
-        conn.close()
+        pass  # connection reused (persistent)
         await query.answer("❌ This Pokémon is already max level.", show_alert=True)
         return
         
@@ -4992,14 +4992,14 @@ async def candy_use_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     candies_owned = u_row[0] if u_row and u_row[0] else 0
     
     if candies_owned < amount_requested:
-        conn.close()
+        pass  # connection reused (persistent)
         await query.answer("❌ You don't have enough Rare Candies.", show_alert=True)
         return
         
     # Cap the amount if it exceeds the Lv.100 ceiling
     actual_amount = min(amount_requested, MAX_POKEMON_LEVEL - lvl)
     if actual_amount <= 0:
-        conn.close()
+        pass  # connection reused (persistent)
         await query.answer("❌ This Pokémon is already max level.", show_alert=True)
         return
         
@@ -5013,7 +5013,7 @@ async def candy_use_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cursor.execute("UPDATE user_pokemon SET level = ? WHERE id = ?", (new_lvl, pkmn_id))
     cursor.execute("UPDATE users SET candy = ? WHERE user_id = ?", (new_candies, user.id))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     
     success_text = (
         f"🍭 Rare Candy Used!\n\n"
@@ -5044,29 +5044,29 @@ async def candy_use_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 def get_user_squads(user_id):
     """Returns all squads (rows) for a user."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT id, team_name, pokemon_ids, is_active FROM user_squads WHERE user_id = ? ORDER BY id ASC", (user_id,))
     rows = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
     return rows  # [(id, team_name, pokemon_ids_json, is_active), ...]
 
 def get_active_squad(user_id):
     """Returns the active squad row or None."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT id, team_name, pokemon_ids, is_active FROM user_squads WHERE user_id = ? AND is_active = 1 LIMIT 1", (user_id,))
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     return row
 
 def save_squad_pokemon_ids(squad_id, pokemon_ids: list):
     """Saves the pokemon_ids list for a squad."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("UPDATE user_squads SET pokemon_ids = ? WHERE id = ?", (json.dumps(pokemon_ids), squad_id))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 def remove_pokemon_from_all_squads(user_id, pkmn_db_id) -> None:
     """Removes a Pokémon from every squad/team belonging to this user.
@@ -5075,7 +5075,7 @@ def remove_pokemon_from_all_squads(user_id, pkmn_db_id) -> None:
     moment a Pokémon is sent to Camp so it's automatically pulled out of
     any squad it was a member of.
     """
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT id, pokemon_ids FROM user_squads WHERE user_id = ?", (user_id,))
     rows = cursor.fetchall()
@@ -5091,34 +5091,34 @@ def remove_pokemon_from_all_squads(user_id, pkmn_db_id) -> None:
                 (json.dumps(new_ids), squad_id)
             )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 def set_active_team_db(user_id, squad_id):
     """Sets one squad as active, deactivating all others for that user."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("UPDATE user_squads SET is_active = 0 WHERE user_id = ?", (user_id,))
     cursor.execute("UPDATE user_squads SET is_active = 1 WHERE id = ? AND user_id = ?", (squad_id, user_id))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 def create_squad(user_id, team_name):
     """Creates a new squad and returns its id."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("INSERT INTO user_squads (user_id, team_name, pokemon_ids, is_active) VALUES (?, ?, '[]', 0)", (user_id, team_name))
     squad_id = cursor.lastrowid
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     return squad_id
 
 def get_squad_by_id(squad_id, user_id):
     """Returns a single squad row by id, verifying ownership."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT id, team_name, pokemon_ids, is_active FROM user_squads WHERE id = ? AND user_id = ?", (squad_id, user_id))
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     return row
 
 def get_usable_squad_pokemon(user_id, fainted_ids=None):
@@ -5135,7 +5135,7 @@ def get_usable_squad_pokemon(user_id, fainted_ids=None):
     if not pokemon_ids:
         return []
     usable = []
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     for pid in pokemon_ids:
         if pid in fainted_ids:
@@ -5144,7 +5144,7 @@ def get_usable_squad_pokemon(user_id, fainted_ids=None):
         row = cursor.fetchone()
         if row and not is_pokemon_in_camp(row[0]):
             usable.append(row)
-    conn.close()
+    pass  # connection reused (persistent)
     return usable
 
 async def build_squad_ui(user_id, squad_id=None):
@@ -5179,7 +5179,7 @@ async def build_squad_ui(user_id, squad_id=None):
     lines = [f"{team_name}{active_tag}\n", "━━━━━━━━━━━━━━━━━━\n"]
 
     if pokemon_ids:
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         for i, pid in enumerate(pokemon_ids, 1):
             cursor.execute(
@@ -5197,7 +5197,7 @@ async def build_squad_ui(user_id, squad_id=None):
                 lines.append(f"{i}. {display} - {row[1]}\n")
             else:
                 lines.append(f"{i}. [Unknown]\n")
-        conn.close()
+        pass  # connection reused (persistent)
     else:
         lines.append("(No Pokémon in this team)\n")
 
@@ -5304,7 +5304,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 page = 1
 
         # Fetch all owned pokemon using the standard find_duplicate_pokemon schema
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute(
             """SELECT id, pokemon_id, pokemon_name, level, nature,
@@ -5316,7 +5316,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             (user.id,)
         )
         all_owned = cursor.fetchall()
-        conn.close()
+        pass  # connection reused (persistent)
 
         # Filter out pokemon already in squad
         available = [r for r in all_owned if r[0] not in pokemon_ids]
@@ -5398,11 +5398,11 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         pokemon_ids = json.loads(pokemon_ids_json or "[]")
 
         # Verify ownership
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute("SELECT pokemon_name FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_db_id, user.id))
         row = cursor.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
 
         if not row:
             await query.answer("Pokémon not found.", show_alert=True)
@@ -5437,7 +5437,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
         text = f"➖ Remove Pokémon from {team_name}\n\nSelect Pokémon to remove:\n"
         keyboard = []
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         for i, pid in enumerate(pokemon_ids, 1):
             cursor.execute("SELECT pokemon_name, level, COALESCE(shiny, 0), COALESCE(special_tag, '') FROM user_pokemon WHERE id = ? AND user_id = ?", (pid, user.id))
@@ -5449,7 +5449,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             else:
                 label = f"Slot {i}"
             keyboard.append([InlineKeyboardButton(label, callback_data=f"sq_rempick_{squad_id}_{pid}")])
-        conn.close()
+        pass  # connection reused (persistent)
         keyboard.append([InlineKeyboardButton("Back", callback_data=f"sq_viewteam_{squad_id}")])
         await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
         return
@@ -5461,11 +5461,11 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         sid, team_name, pokemon_ids_json, is_active = squad
         pokemon_ids = json.loads(pokemon_ids_json or "[]")
 
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute("SELECT pokemon_name FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_db_id, user.id))
         row = cursor.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
 
         if pkmn_db_id not in pokemon_ids:
             await query.answer("Pokémon not in squad.", show_alert=True)
@@ -5499,7 +5499,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 await query.answer("Squad is empty.", show_alert=True)
                 return
             text = f"🔄 Swap Order — {team_name}\n\nSelect Pokémon to move:\n"
-            conn = sqlite3.connect("trainers.db")
+            conn = get_db()
             cursor = conn.cursor()
             keyboard = []
             row_btns = []
@@ -5516,7 +5516,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     row_btns = []
             if row_btns:
                 keyboard.append(row_btns)
-            conn.close()
+            pass  # connection reused (persistent)
             keyboard.append([InlineKeyboardButton("Back", callback_data=f"sq_viewteam_{squad_id}")])
             await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
             return
@@ -5528,14 +5528,14 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             sid, team_name, pokemon_ids_json, is_active = squad
             pokemon_ids = json.loads(pokemon_ids_json or "[]")
 
-            conn = sqlite3.connect("trainers.db")
+            conn = get_db()
             cursor = conn.cursor()
             src_name = "?"
             cursor.execute("SELECT pokemon_name FROM user_pokemon WHERE id = ?", (pokemon_ids[src],))
             r = cursor.fetchone()
             if r:
                 src_name = r[0]
-            conn.close()
+            pass  # connection reused (persistent)
 
             text = f"🔄 Moving: {src_name} (Slot {src+1})\n\nSelect destination slot:\n"
             keyboard = []
@@ -5571,11 +5571,11 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         save_squad_pokemon_ids(squad_id, pokemon_ids)
 
         # Get moved pokemon name
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute("SELECT pokemon_name FROM user_pokemon WHERE id = ?", (pokemon_ids[dst],))
         r = cursor.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         moved_name = r[0] if r else "Pokémon"
 
         text, target = await build_squad_ui(user.id, squad_id=squad_id)
@@ -5700,11 +5700,11 @@ def build_novamart_home_caption(rupees: int) -> str:
 def _get_novamart_home_rupees(user_id: int) -> int | None:
     """Fresh NovaRupee balance for the NovaMart home caption, or None if
     the trainer isn't registered."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT nova_rupee FROM users WHERE user_id = ?", (user_id,))
     res = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not res:
         return None
     return res[0] or 0
@@ -5836,13 +5836,13 @@ async def buy_item(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     db_col = ITEM_DB_COLS[item_name]
     ui_name = ITEM_UI_NAMES[item_name]
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(f"SELECT nova_rupee, {db_col} FROM users WHERE user_id = ?", (user.id,))
     res = cursor.fetchone()
 
     if not res:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text("You haven't registered yet! Type /start to begin your journey.")
         return
 
@@ -5850,12 +5850,12 @@ async def buy_item(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     # One-time purchase guard for key items
     if is_key_item and current_owned:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text(f"❌ You already own the <b>{ui_name}</b>.", parse_mode="HTML")
         return
 
     if rupees < cost:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text("❌ You don't have enough Nova Rupees.")
         return
 
@@ -5873,7 +5873,7 @@ async def buy_item(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     cursor.execute("SELECT nova_rupee FROM users WHERE user_id = ?", (user.id,))
     new_bal = cursor.fetchone()[0]
-    conn.close()
+    pass  # connection reused (persistent)
 
     ui = (
         "✅ Purchase Successful!\n\n"
@@ -5907,20 +5907,20 @@ async def sell_item(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     db_col = ITEM_DB_COLS[item_name]
     ui_name = ITEM_UI_NAMES[item_name]
     
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(f"SELECT {db_col} FROM users WHERE user_id = ?", (user.id,))
     res = cursor.fetchone()
     
     if not res:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text("You haven't registered yet! Type /start to begin your journey.")
         return
         
     current_amount = res[0] or 0
     
     if current_amount < quantity:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text("❌ You don't have enough of this item to sell.")
         return
         
@@ -5929,7 +5929,7 @@ async def sell_item(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     
     cursor.execute("SELECT nova_rupee FROM users WHERE user_id = ?", (user.id,))
     new_bal = cursor.fetchone()[0]
-    conn.close()
+    pass  # connection reused (persistent)
     
     ui = (
         "💸 Sold Successfully!\n\n"
@@ -6137,7 +6137,7 @@ async def choose_starter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     ivs = generate_random_ivs()
 
     # ── Save to database ────────────────────────────────────────────────────
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
 
     cursor.execute("""
@@ -6164,7 +6164,7 @@ async def choose_starter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
          10, 5, 3, 200, 1, 0, 0, 0, 0, 0, new_pokemon_id, int(time.time()))
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     # ── Process referral if trainer joined via a referral link ────────────────
     pending_code = context.user_data.get("pending_referral_code", "")
@@ -6218,7 +6218,7 @@ async def travel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     # Fetch user's current region
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     try:
         cursor.execute("SELECT current_region FROM users WHERE user_id = ?", (user.id,))
@@ -6226,7 +6226,7 @@ async def travel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         current_region = result[0] if result and result[0] else "Kanto"
     except sqlite3.OperationalError:
         current_region = "Kanto"
-    conn.close()
+    pass  # connection reused (persistent)
 
     # Define the base layout of regions
     regions_layout = [
@@ -6287,11 +6287,11 @@ async def travel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     region = raw_parts[1].capitalize()
     
     # Save the selected region to the database
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("UPDATE users SET current_region = ? WHERE user_id = ?", (region, user.id))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     
     await query.edit_message_caption(caption=f"✈️ You have safely arrived in the {region} region! Good luck on your adventures here.")
 
@@ -6770,14 +6770,14 @@ def has_caught_species(user_id: int, species_name: str) -> bool:
     """Returns True if the trainer already owns at least one Pokémon of the given species name.
     Comparison is case-insensitive and based on species name only (ignores nature, level, IVs, etc.)."""
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute(
             "SELECT 1 FROM user_pokemon WHERE user_id = ? AND LOWER(pokemon_name) = ? LIMIT 1",
             (user_id, species_name.strip().lower())
         )
         result = cursor.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         return result is not None
     except Exception as e:
         logger.error(f"has_caught_species error: {e}")
@@ -6813,11 +6813,11 @@ def display_name_with_shiny(name: str, is_shiny: bool) -> str:
 def get_pokemon_shiny(pkmn_db_id: int) -> bool:
     """Fetches whether a user_pokemon row is marked shiny (DB integer 0/1)."""
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute("SELECT shiny FROM user_pokemon WHERE id = ?", (pkmn_db_id,))
         row = cursor.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         if row and row[0]:
             return True
     except Exception as e:
@@ -6843,11 +6843,11 @@ def append_special_tag(name: str, special_tag: str, html: bool = True) -> str:
 def get_pokemon_special_tag(pkmn_db_id: int) -> str:
     """Fetches a single user_pokemon row's special_tag by id. Returns '' if none/not found."""
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute("SELECT COALESCE(special_tag, '') FROM user_pokemon WHERE id = ?", (pkmn_db_id,))
         row = cursor.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         if row and row[0]:
             return row[0]
     except Exception as e:
@@ -6927,7 +6927,7 @@ async def _hunt_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # ── End battle lock check ────────────────────────────────────────────────
 
     # Fetch user's current region
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     try:
         cursor.execute("SELECT current_region FROM users WHERE user_id = ?", (user.id,))
@@ -6935,7 +6935,7 @@ async def _hunt_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         region = result[0] if result and result[0] else "Kanto"
     except sqlite3.OperationalError:
         region = "Kanto"
-    conn.close()
+    pass  # connection reused (persistent)
 
     if region not in REGION_DEX:
         region = "Kanto"
@@ -7136,7 +7136,7 @@ async def battle_start_callback(update: Update, context: ContextTypes.DEFAULT_TY
     )
 
     # Fetch user's registered active pokemon
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""
         SELECT u.trainer_name, p.pokemon_id, p.level, p.nature, p.iv_hp, p.iv_atk, p.iv_def, p.iv_spa, p.iv_spd, p.iv_spe,
@@ -7146,7 +7146,7 @@ async def battle_start_callback(update: Update, context: ContextTypes.DEFAULT_TY
         WHERE u.user_id = ?
     """, (user.id,))
     result = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not result or not result[1]:
         await battle_msg.edit_text(text="You haven't set up your Pokémon! Type /start to begin.")
@@ -7173,11 +7173,11 @@ async def battle_start_callback(update: Update, context: ContextTypes.DEFAULT_TY
             squad_pokemon_ids = all_squad_pids
             lead_pid = all_squad_pids[0]
             # Load lead pokemon data
-            conn2 = sqlite3.connect("trainers.db")
+            conn2 = get_db()
             c2 = conn2.cursor()
             c2.execute("SELECT pokemon_id, level, nature, iv_hp, iv_atk, iv_def, iv_spa, iv_spd, iv_spe, ev_hp, ev_atk, ev_def, ev_spa, ev_spd, ev_spe, moves, id FROM user_pokemon WHERE id = ? AND user_id = ?", (lead_pid, user.id))
             lead_row = c2.fetchone()
-            conn2.close()
+            pass  # connection reused (persistent)
             if lead_row:
                 p_id = lead_row[0]
                 p_lvl = lead_row[1] or 5
@@ -7428,7 +7428,7 @@ async def battle_move_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             reward_rupee_raw = random.randint(15, 20)
             reward_rupee     = _apply_nr_cap(user.id, reward_rupee_raw)
 
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         if reward_rupee > 0:
             cursor.execute("UPDATE users SET nova_rupee = nova_rupee + ? WHERE user_id = ?", (reward_rupee, user.id))
@@ -7443,7 +7443,7 @@ async def battle_move_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             (trainer_exp_gain, user.id)
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         # ── Rank-up notification ─────────────────────────────────────────────────
         asyncio.create_task(
             check_and_notify_rank_up(context, user.id, query.message.chat_id, _old_texp, _old_texp + trainer_exp_gain)
@@ -7589,7 +7589,7 @@ async def pokeball_menu_callback(update: Update, context: ContextTypes.DEFAULT_T
         return
     _refresh_battle_activity(user.id)
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT pokeballs, greatballs, ultraballs, repeatballs, nestballs, duskballs, master_ball, "
@@ -7597,7 +7597,7 @@ async def pokeball_menu_callback(update: Update, context: ContextTypes.DEFAULT_T
         "FROM users WHERE user_id = ?", (user.id,)
     )
     res = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not res:
         await query.answer("Trainer not found.", show_alert=True)
@@ -7669,11 +7669,11 @@ async def _do_battle_switch(query, context: ContextTypes.DEFAULT_TYPE, pkmn_db_i
     if not state:
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT pokemon_id, level, nature, iv_hp, iv_atk, iv_def, iv_spa, iv_spd, iv_spe, ev_hp, ev_atk, ev_def, ev_spa, ev_spd, ev_spe, moves FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_db_id, user.id))
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not row:
         try:
@@ -7773,7 +7773,7 @@ def get_available_squad(user_id, squad_pokemon_ids, fainted_ids, current_db_id):
     result = []
     if not squad_pokemon_ids:
         return result
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     for pid in squad_pokemon_ids:
         cursor.execute("SELECT pokemon_name, level, COALESCE(special_tag, '') FROM user_pokemon WHERE id = ? AND user_id = ?", (pid, user_id))
@@ -7781,7 +7781,7 @@ def get_available_squad(user_id, squad_pokemon_ids, fainted_ids, current_db_id):
         if row and not is_pokemon_in_camp(pid):
             is_fainted = pid in fainted_ids
             result.append({"db_id": pid, "name": row[0], "level": row[1], "fainted": is_fainted, "special_tag": row[2]})
-    conn.close()
+    pass  # connection reused (persistent)
     return result
 
 
@@ -8038,7 +8038,7 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     ball_type = query.data.split("_")[1]
     
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT pokeballs, greatballs, ultraballs, repeatballs, nestballs, duskballs, master_ball, "
@@ -8047,7 +8047,7 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     )
     res = cursor.fetchone()
     if not res:
-        conn.close()
+        pass  # connection reused (persistent)
         await query.answer("Trainer not found.", show_alert=True)
         return
 
@@ -8059,7 +8059,7 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     # Master Ball — show confirmation before catching; do NOT deduct yet
     if ball_type == "master":
-        conn.close()
+        pass  # connection reused (persistent)
         if mb <= 0:
             return await query.answer("No Master Balls left!", show_alert=True)
         confirm_text = "Are you sure want to use Master Ball ?"
@@ -8155,12 +8155,12 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         bonus = 8.0 if (not genderless and str(wild_species) == str(user_species) and wild_gender != user_gender) else 1.0
         ball_name = "Love Ball"
     else:
-        conn.close()
+        pass  # connection reused (persistent)
         await query.answer("Unknown ball type.", show_alert=True)
         return
 
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     # ── /hunt flee mechanic: count this throw; flee if threshold is reached ──
     # hunt_flee_threshold and hunt_ball_throws are set when the hunt battle
@@ -8217,7 +8217,7 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         
         wild_is_shiny = state.get("wild_shiny", False)
         shiny_int = 1 if wild_is_shiny else 0
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
             INSERT INTO user_pokemon 
@@ -8226,7 +8226,7 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         """, (user.id, w["id"], w["name"], state["wild_lvl"], w["nature"], w["ivs"]["hp"], w["ivs"]["attack"], w["ivs"]["defense"], w["ivs"]["special-attack"], w["ivs"]["special-defense"], w["ivs"]["speed"], moves_json, shiny_int, int(time.time())))
         new_pkmn_id = cursor.lastrowid
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
 
         caught_display = display_name_with_shiny(w['name'], wild_is_shiny)
         success_text = f"{anim_text}\nGotcha! {caught_display} was caught!"
@@ -8258,12 +8258,12 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
                 f"A kind stranger felt sorry for you and gifted {reward_amount} {reward_ball_name}{plural}"
             )
             try:
-                _conn_r = sqlite3.connect("trainers.db")
+                _conn_r = get_db()
                 _cur_r  = _conn_r.cursor()
                 _cur_r.execute(f"UPDATE users SET {reward_col} = COALESCE({reward_col},0) + ? WHERE user_id = ?",
                                (reward_amount, user.id))
                 _conn_r.commit()
-                _conn_r.close()
+                pass  # connection reused (persistent)
             except Exception as _re:
                 logger.error(f"Flee reward DB error: {_re}")
         wild_moves = state["wild_info"]["moves"]
@@ -8307,7 +8307,7 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             usable = [pid for pid in squad_pids if pid not in fainted_ids and pid != state["user_info"]["db_id"]]
 
             if usable:
-                conn_sw = sqlite3.connect("trainers.db")
+                conn_sw = get_db()
                 cur_sw = conn_sw.cursor()
                 switch_lines = [f"{fail_text}\n\nChoose another Pokémon:\n"]
                 switch_kbd = []
@@ -8325,7 +8325,7 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
                         if len(row_btns) == 3:
                             switch_kbd.append(row_btns)
                             row_btns = []
-                conn_sw.close()
+                pass  # connection reused (persistent)
                 if row_btns:
                     switch_kbd.append(row_btns)
                 state["log_text"] = fail_text
@@ -8697,14 +8697,14 @@ async def master_ball_yes_callback(update: Update, context: ContextTypes.DEFAULT
         return
     _refresh_battle_activity(user.id)
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT master_ball FROM users WHERE user_id = ?", (user.id,))
     res = cursor.fetchone()
     mb = (res[0] or 0) if res else 0
 
     if mb <= 0:
-        conn.close()
+        pass  # connection reused (persistent)
         await query.answer("No Master Balls left!", show_alert=True)
         return
 
@@ -8724,7 +8724,7 @@ async def master_ball_yes_callback(update: Update, context: ContextTypes.DEFAULT
           moves_json, shiny_int, int(time.time())))
     new_pkmn_id = cursor.lastrowid
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     # Animated star sequence — Master Ball always scores 3 shakes
     anim_text = "You threw a Master Ball!\n"
@@ -8757,11 +8757,11 @@ async def master_ball_back_callback(update: Update, context: ContextTypes.DEFAUL
     if not await _check_battle_owner(query, state):
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT pokeballs, greatballs, ultraballs, repeatballs, nestballs, duskballs, master_ball FROM users WHERE user_id = ?", (user.id,))
     res = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not res:
         await query.answer("Trainer not found.", show_alert=True)
@@ -8795,7 +8795,7 @@ async def master_ball_back_callback(update: Update, context: ContextTypes.DEFAUL
 
 def remove_pokemon_from_system(user_id, pkmn_id):
     """Helper to cleanly delete a pokemon and remove it from squads and active status."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     
     # 1. Remove from squads
@@ -8821,7 +8821,7 @@ def remove_pokemon_from_system(user_id, pkmn_id):
     cursor.execute("DELETE FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_id, user_id))
     
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 async def release_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handles the interactive release confirmation system.
@@ -8847,11 +8847,11 @@ async def release_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         except Exception:
             await query.message.reply_text(text, **kwargs)
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT pokemon_name, COALESCE(special_tag, '') FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_id, user.id))
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if action == "cancel":
         if not row:
@@ -8932,7 +8932,7 @@ async def release_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 # ════════════════════════════════════ /STATS COMMAND SYSTEM ════════════════════════════════════
 
 async def fetch_pokemon_stats_data(pkmn_id, user_id):
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""
         SELECT pokemon_id, pokemon_name, level, exp, nature, 
@@ -8943,7 +8943,7 @@ async def fetch_pokemon_stats_data(pkmn_id, user_id):
         FROM user_pokemon WHERE id = ? AND user_id = ?
     """, (pkmn_id, user_id))
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     
     if not row: return None
     
@@ -8990,7 +8990,7 @@ STATS_SELECT_PAGE_SIZE = 10
 
 def find_duplicate_pokemon(user_id: int, pokemon_name: str) -> list:
     """Returns all user_pokemon rows matching pokemon_name (species, case-insensitive)."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT id, pokemon_id, pokemon_name, level, nature,
@@ -9003,13 +9003,13 @@ def find_duplicate_pokemon(user_id: int, pokemon_name: str) -> list:
         (user_id, pokemon_name.lower()),
     )
     rows = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
     return rows
 
 
 def find_pokemon_by_nickname(user_id: int, nickname: str) -> list:
     """Returns all user_pokemon rows matching nickname (case-insensitive)."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT id, pokemon_id, pokemon_name, level, nature,
@@ -9022,7 +9022,7 @@ def find_pokemon_by_nickname(user_id: int, nickname: str) -> list:
         (user_id, nickname.lower()),
     )
     rows = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
     return rows
 
 
@@ -9380,11 +9380,11 @@ async def universal_pokemon_select_callback(update: Update, context: ContextType
             return
 
         # Security: verify ownership
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute("SELECT id FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_db_id, user.id))
         owned_row = cursor.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         if not owned_row:
             await query.answer("You don't own that Pokémon.", show_alert=True)
             return
@@ -9522,11 +9522,11 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
 
     # ── Fuzzy search fallback ──────────────────────────────────────────────
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT DISTINCT pokemon_name, pokemon_id FROM user_pokemon WHERE user_id = ?", (user.id,))
     owned = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
 
     owned_dict = {r[0].lower(): (r[0], r[1]) for r in owned}
     matches = difflib.get_close_matches(pokemon_name, list(owned_dict.keys()), n=5, cutoff=0.3)
@@ -9616,14 +9616,14 @@ async def sstats_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
 
         # Security: verify ownership
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute(
             "SELECT id, pokemon_name FROM user_pokemon WHERE id = ? AND user_id = ?",
             (pkmn_db_id, user.id),
         )
         owned_row = cursor.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
 
         if not owned_row:
             await query.answer("You don't own that Pokémon.", show_alert=True)
@@ -9894,14 +9894,14 @@ async def stats_setfav_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     # Check the Pokémon belongs to this user
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT pokemon_name, COALESCE(nickname,''), COALESCE(is_favorite,0), COALESCE(special_tag,'') FROM user_pokemon WHERE id = ? AND user_id = ?",
         (pkmn_id, user.id)
     )
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         await query.answer("That Pokémon doesn't belong to you.", show_alert=True)
         return
@@ -9913,11 +9913,11 @@ async def stats_setfav_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
     if already_fav:
         # Toggle off
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute("UPDATE user_pokemon SET is_favorite = 0 WHERE id = ? AND user_id = ?", (pkmn_id, user.id))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         await query.answer(f"💔 {display_plain} removed from favourites.", show_alert=True)
         # Refresh the caption in place
         p_data = await fetch_pokemon_stats_data(pkmn_id, user.id)
@@ -9933,11 +9933,11 @@ async def stats_setfav_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     # Count existing favourites
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT COUNT(*) FROM user_pokemon WHERE user_id = ? AND is_favorite = 1", (user.id,))
     fav_count = cursor.fetchone()[0]
-    conn.close()
+    pass  # connection reused (persistent)
 
     if fav_count >= 6:
         await query.answer("⚠️ You already have 6 favourite Pokémon! Remove one first.", show_alert=True)
@@ -9974,21 +9974,21 @@ async def fav_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     if not await validate_owner(query, owner_id):
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT COUNT(*) FROM user_pokemon WHERE user_id = ? AND is_favorite = 1", (user.id,))
     fav_count = cursor.fetchone()[0]
-    conn.close()
+    pass  # connection reused (persistent)
 
     if fav_count >= 6:
         await query.answer("⚠️ You already have 6 favourites!", show_alert=True)
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("UPDATE user_pokemon SET is_favorite = 1 WHERE id = ? AND user_id = ?", (pkmn_id, user.id))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     await query.answer("🌟 Favourite set!", show_alert=True)
     p_data = await fetch_pokemon_stats_data(pkmn_id, user.id)
@@ -10046,11 +10046,11 @@ async def stats_nickname_callback(update: Update, context: ContextTypes.DEFAULT_
     if not await validate_owner(query, owner_id):
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT pokemon_name, COALESCE(nickname,'') FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_id, user.id))
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         await query.answer("That Pokémon doesn't belong to you.", show_alert=True)
         return
@@ -10065,11 +10065,11 @@ async def _start_nickname_prompt(bot, user_id: int, chat_id: int, pkmn_id: int, 
     # Fetch official artwork
     pkmn_data_row = None
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute("SELECT pokemon_id, COALESCE(shiny,0) FROM user_pokemon WHERE id = ?", (pkmn_id,))
         pkmn_data_row = cursor.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
     except Exception:
         pass
 
@@ -10179,14 +10179,14 @@ async def nickname_reply_handler(update: Update, context: ContextTypes.DEFAULT_T
 
     # ── Special case: "." removes the nickname ───────────────────────────────
     if nickname == ".":
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute(
             "UPDATE user_pokemon SET nickname = '' WHERE id = ? AND user_id = ?",
             (pkmn_id, user.id)
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         del PENDING_NICKNAME[user.id]
         await msg.reply_text(
             f"✅ Nickname removed from <b>{pkmn_name}</b>.",
@@ -10213,11 +10213,11 @@ async def nickname_reply_handler(update: Update, context: ContextTypes.DEFAULT_T
         await msg.reply_text("❌ Nickname can only contain letters, numbers, and spaces. Emoji and special symbols are not allowed.")
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("UPDATE user_pokemon SET nickname = ? WHERE id = ? AND user_id = ?", (nickname, pkmn_id, user.id))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     del PENDING_NICKNAME[user.id]
     await msg.reply_text(f"✅ <b>{pkmn_name}</b> has been nicknamed <b>{nickname}</b>!", parse_mode="HTML")
@@ -10323,10 +10323,10 @@ async def rename_approval_callback(update: Update, context: ContextTypes.DEFAULT
             return
         new_name = pending["new_name"]
         # Apply the rename
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         conn.execute("UPDATE users SET trainer_name = ? WHERE user_id = ?", (new_name, target_id))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         await query.edit_message_text(
             f"✅ Name change approved!\n{pending['old_name']} → {new_name}"
         )
@@ -10594,7 +10594,7 @@ async def relearner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     # ── Load the Pokemon record by primary key ──────────────────────────────
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT pokemon_id, pokemon_name, level, moves,
@@ -10603,7 +10603,7 @@ async def relearner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         (pkmn_id, user.id),
     )
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not row:
         await query.answer("You don't own that Pokemon.", show_alert=True)
@@ -10641,7 +10641,7 @@ async def relearner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         needs_save = True
 
     if needs_save:
-        fix_conn = sqlite3.connect("trainers.db")
+        fix_conn = get_db()
         fix_conn.execute(
             "UPDATE user_pokemon SET moves = ? WHERE id = ? AND user_id = ?",
             (json.dumps(current_moves), pkmn_id, user.id),
@@ -10845,14 +10845,14 @@ async def relearner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             await query.answer("Invalid move slot.", show_alert=True)
             return
 
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute("SELECT nova_rupee FROM users WHERE user_id = ?", (user.id,))
         res = cursor.fetchone()
         rupees = (res[0] or 0) if res else 0
 
         if rupees < RELEARNER_COST:
-            conn.close()
+            pass  # connection reused (persistent)
             await query.answer(
                 f"You need {RELEARNER_COST} NovaRupees to relearn a move.", show_alert=True
             )
@@ -10868,7 +10868,7 @@ async def relearner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             (json.dumps(current_moves), pkmn_id, user.id),
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
 
         await query.answer("Move relearned!")
         text = build_relearner_success_text(display_name, move_name)
@@ -10895,14 +10895,14 @@ async def relearner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             await query.answer("Move slots are full. Please choose a move to forget.", show_alert=True)
             return
 
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute("SELECT nova_rupee FROM users WHERE user_id = ?", (user.id,))
         res = cursor.fetchone()
         rupees = (res[0] or 0) if res else 0
 
         if rupees < RELEARNER_COST:
-            conn.close()
+            pass  # connection reused (persistent)
             await query.answer(
                 f"You need {RELEARNER_COST} NovaRupees to relearn a move.", show_alert=True
             )
@@ -10919,7 +10919,7 @@ async def relearner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             (json.dumps(current_moves), pkmn_id, user.id),
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
 
         await query.answer("Move relearned!")
         text = build_relearner_success_text(display_name, move_name)
@@ -10944,7 +10944,7 @@ async def viewnames_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def _send_viewnames(send_fn, user_id: int, page: int):
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT pokemon_name, nickname, nature, COALESCE(special_tag, '') FROM user_pokemon
@@ -10953,7 +10953,7 @@ async def _send_viewnames(send_fn, user_id: int, page: int):
         (user_id,)
     )
     rows = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not rows:
         await send_fn("You haven't nicknamed any Pokémon yet.")
@@ -10999,7 +10999,7 @@ async def viewnames_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
     await query.answer()
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT pokemon_name, nickname, nature, COALESCE(special_tag, '') FROM user_pokemon
@@ -11008,7 +11008,7 @@ async def viewnames_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         (user.id,)
     )
     rows = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
 
     total = len(rows)
     total_pages = max(1, math.ceil(total / VIEWNAMES_PAGE_SIZE))
@@ -11046,7 +11046,7 @@ async def viewshinies_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 
 async def _send_viewshinies(send_fn, user_id: int, page: int):
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT pokemon_name, level, COALESCE(nickname, ''), COALESCE(special_tag, '')
@@ -11056,7 +11056,7 @@ async def _send_viewshinies(send_fn, user_id: int, page: int):
         (user_id,)
     )
     rows = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not rows:
         await send_fn("✨ You don't own any shiny Pokémon yet.")
@@ -11105,7 +11105,7 @@ async def viewshinies_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         return
     await query.answer()
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT pokemon_name, level, COALESCE(nickname, ''), COALESCE(special_tag, '')
@@ -11115,7 +11115,7 @@ async def viewshinies_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         (user.id,)
     )
     rows = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not rows:
         try:
@@ -11180,7 +11180,7 @@ async def close_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 def _build_inventory_main_text(user_id: int) -> str:
     """Build the main inventory page HTML text."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT trainer_name, nova_rupee, COALESCE(trainer_exp, 0), "
@@ -11195,7 +11195,7 @@ def _build_inventory_main_text(user_id: int) -> str:
         "SELECT COUNT(DISTINCT pokemon_id) FROM user_pokemon WHERE user_id = ?", (user_id,)
     )
     dex_row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not row:
         return "You haven't registered yet! Type /start to begin your journey."
@@ -11317,7 +11317,7 @@ async def inventory_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     # ── Fetch all inventory data needed for sub-pages ─────────────────────────
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT trainer_name, nova_rupee, exp, candy, vitamin, boost, berry, pokeballs, greatballs, "
@@ -11327,7 +11327,7 @@ async def inventory_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         (uid,)
     )
     result = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not result:
         await query.edit_message_text("You haven't registered yet! Type /start to begin your journey.")
@@ -11377,14 +11377,14 @@ async def inventory_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         parse_mode = "HTML"
 
     elif category == "megastones":
-        conn_s = sqlite3.connect("trainers.db")
+        conn_s = get_db()
         cursor_s = conn_s.cursor()
         cursor_s.execute(
             "SELECT stone_name, quantity FROM user_stones WHERE user_id = ? AND quantity > 0 ORDER BY stone_name",
             (uid,)
         )
         stone_rows = cursor_s.fetchall()
-        conn_s.close()
+        pass  # connection reused (persistent)
         if stone_rows:
             individual_lines = []
             for stone_name, qty in stone_rows:
@@ -11396,14 +11396,14 @@ async def inventory_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         parse_mode = "HTML"
 
     elif category == "tms":
-        conn_t = sqlite3.connect("trainers.db")
+        conn_t = get_db()
         cursor_t = conn_t.cursor()
         cursor_t.execute(
             "SELECT tm_number, move_name, quantity FROM user_tms WHERE user_id = ? AND quantity > 0 ORDER BY tm_number",
             (uid,)
         )
         tm_rows = cursor_t.fetchall()
-        conn_t.close()
+        pass  # connection reused (persistent)
         if tm_rows:
             tm_lines = [
                 f"• /TM{num} <b>[{move}]</b>: {qty}"
@@ -11447,15 +11447,15 @@ async def dbreset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         cursor.execute("DELETE FROM users")
         cursor.execute("DELETE FROM user_pokemon")
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
 
         # Reset trainers.db
-        conn_trainers = sqlite3.connect("trainers.db")
+        conn_trainers = get_db()
         cursor_trainers = conn_trainers.cursor()
         cursor_trainers.execute("DELETE FROM users")
         cursor_trainers.execute("DELETE FROM user_pokemon")
         conn_trainers.commit()
-        conn_trainers.close()
+        pass  # connection reused (persistent)
 
         await update.message.reply_text("Database has been fully reset. All user data is cleared.")
     except Exception as e:
@@ -11497,10 +11497,10 @@ async def rebuildcache_command(update: Update, context: ContextTypes.DEFAULT_TYP
             )
             return
         try:
-            conn = sqlite3.connect(POKEAPI_CACHE_DB_PATH)
+            conn = get_cache_db()
             conn.execute("DELETE FROM pokeapi_cache")
             conn.commit()
-            conn.close()
+            pass  # connection reused (persistent)
             _POKEAPI_CACHE.clear()
             _MOVE_CACHE.clear()
             await update.message.reply_text(
@@ -11556,7 +11556,7 @@ async def rebuildcache_command(update: Update, context: ContextTypes.DEFAULT_TYP
     # ── No args: show stats, and repair any corrupted rows found on disk ─────
     corrupted: list = []
     try:
-        conn = sqlite3.connect(POKEAPI_CACHE_DB_PATH)
+        conn = get_cache_db()
         cur = conn.cursor()
         for url, data in cur.execute("SELECT url, data FROM pokeapi_cache"):
             try:
@@ -11567,7 +11567,7 @@ async def rebuildcache_command(update: Update, context: ContextTypes.DEFAULT_TYP
             cur.execute("DELETE FROM pokeapi_cache WHERE url = ?", (url,))
             _POKEAPI_CACHE.pop(url, None)
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
     except Exception as e:
         logger.error(f"[rebuildcache] repair scan failed: {e}")
 
@@ -11618,7 +11618,7 @@ async def add_nova_rupee(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         
     target_user = update.message.reply_to_message.from_user
     
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     
     # Check if target user is registered
@@ -11626,7 +11626,7 @@ async def add_nova_rupee(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     row = cursor.fetchone()
     
     if not row:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text("❌ Target user is not registered.")
         return
         
@@ -11636,7 +11636,7 @@ async def add_nova_rupee(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     
     cursor.execute("UPDATE users SET nova_rupee = ? WHERE user_id = ?", (new_balance, target_user.id))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     
     ui = (
         "✅ NovaRupees 💶 Added!\n\n"
@@ -11669,7 +11669,7 @@ async def give_rupee(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await update.message.reply_text("❌ You cannot give NovaRupees to yourself.")
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
 
     # Check Sender
@@ -11677,14 +11677,14 @@ async def give_rupee(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     sender_row = cursor.fetchone()
     
     if not sender_row:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text("❌ You are not registered. Type /start to begin.")
         return
 
     sender_bal = sender_row[0] or 0
 
     if sender_bal < amount:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text("❌ You don't have enough NovaRupees.")
         return
 
@@ -11693,7 +11693,7 @@ async def give_rupee(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     receiver_row = cursor.fetchone()
     
     if not receiver_row:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text("❌ Target user is not registered.")
         return
 
@@ -11701,7 +11701,7 @@ async def give_rupee(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     cursor.execute("UPDATE users SET nova_rupee = nova_rupee - ? WHERE user_id = ?", (amount, sender.id))
     cursor.execute("UPDATE users SET nova_rupee = nova_rupee + ? WHERE user_id = ?", (amount, receiver.id))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     await update.message.reply_text(f"{sender.first_name} gave {amount} NovaRupee 💶 to {receiver.first_name}")
 
@@ -11729,13 +11729,13 @@ async def promote(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     cursor1 = conn1.cursor()
     cursor1.execute("INSERT OR IGNORE INTO admins (user_id) VALUES (?)", (target_user.id,))
     conn1.commit()
-    conn1.close()
+    pass  # connection reused (persistent)
 
-    conn2 = sqlite3.connect("trainers.db")
+    conn2 = get_db()
     cursor2 = conn2.cursor()
     cursor2.execute("INSERT OR IGNORE INTO admins (user_id) VALUES (?)", (target_user.id,))
     conn2.commit()
-    conn2.close()
+    pass  # connection reused (persistent)
 
     await update.message.reply_text(f"Successfully promoted {target_user.first_name} to admin!")
 
@@ -11766,13 +11766,13 @@ async def demote(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     cursor1 = conn1.cursor()
     cursor1.execute("DELETE FROM admins WHERE user_id = ?", (target_user.id,))
     conn1.commit()
-    conn1.close()
+    pass  # connection reused (persistent)
 
-    conn2 = sqlite3.connect("trainers.db")
+    conn2 = get_db()
     cursor2 = conn2.cursor()
     cursor2.execute("DELETE FROM admins WHERE user_id = ?", (target_user.id,))
     conn2.commit()
-    conn2.close()
+    pass  # connection reused (persistent)
 
     await update.message.reply_text(f"Successfully demoted {target_user.first_name} from admin.")
 
@@ -11789,13 +11789,13 @@ async def rmadmins(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     cursor1 = conn1.cursor()
     cursor1.execute("DELETE FROM admins WHERE user_id NOT IN (7124832846, 7753964339)")
     conn1.commit()
-    conn1.close()
+    pass  # connection reused (persistent)
 
-    conn2 = sqlite3.connect("trainers.db")
+    conn2 = get_db()
     cursor2 = conn2.cursor()
     cursor2.execute("DELETE FROM admins WHERE user_id NOT IN (7124832846, 7753964339)")
     conn2.commit()
-    conn2.close()
+    pass  # connection reused (persistent)
 
     await update.message.reply_text("Successfully removed all promoted admins.")
 
@@ -11842,13 +11842,13 @@ async def resetlimit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
 
     # ── Verify the trainer exists in the DB ───────────────────────────────────
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT trainer_name FROM users WHERE user_id = ?", (target_id,))
     row = cursor.fetchone()
 
     if not row:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text("❌ Trainer not found.")
         return
 
@@ -11891,7 +11891,7 @@ async def resetlimit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     )
 
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     # ── Step 3: Build & send the success reply ────────────────────────────────
     now_ts   = datetime.now(timezone.utc)
@@ -12343,7 +12343,7 @@ def _migrate_stone_names() -> None:
       • redeem_codes rewards JSON (pending rewards)
     No trainer loses ownership — only renames.
     """
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur  = conn.cursor()
 
     for old_name_lower, new_name in STONE_NAME_MIGRATIONS.items():
@@ -12432,7 +12432,7 @@ def _migrate_stone_names() -> None:
                 )
 
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     logger.info("[MIGRATION] Stone name migration complete.")
 
 
@@ -13010,11 +13010,11 @@ async def gencode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if mode == "fix":
         code = parsed["custom_code"]
         # Allow reuse only if the existing code's limit is exhausted
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute("SELECT usage_count, usage_limit FROM redeem_codes WHERE code = ?", (code,))
         existing = cursor.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         if existing:
             usage_count, usage_limit = existing
             if usage_limit is None or usage_count < usage_limit:
@@ -13026,7 +13026,7 @@ async def gencode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             overwrite_existing = True  # limit reached — safe to overwrite
     else:
         # Generate random code; reuse one whose limit is exhausted, otherwise find a fresh one
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         code = None
         for _ in range(20):  # retry up to 20 times
@@ -13042,14 +13042,14 @@ async def gencode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 overwrite_existing = True
                 break
             # Code exists and still active — try another candidate
-        conn.close()
+        pass  # connection reused (persistent)
         if code is None:
             await update.message.reply_text("❌ Failed to generate a unique code. Please try again.")
             return
 
     # Save to DB
     rewards_json = json.dumps(rewards)
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     if overwrite_existing:
         cursor.execute(
@@ -13062,7 +13062,7 @@ async def gencode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             (code, rewards_json, limit, user.id, int(time.time()))
         )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     msg = build_gencode_success_msg(code, rewards, limit)
     await update.message.reply_text(msg, parse_mode="HTML")
@@ -13073,11 +13073,11 @@ async def redeem_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     user = update.effective_user
 
     # Must be registered
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT trainer_name FROM users WHERE user_id = ?", (user.id,))
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not row:
         await update.message.reply_text("You haven't registered yet! Type /start to begin your journey.")
@@ -13094,7 +13094,7 @@ async def redeem_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await update.message.reply_text("❌ Invalid code format.")
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
 
     # Look up code
@@ -13105,7 +13105,7 @@ async def redeem_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     code_row = cursor.fetchone()
 
     if not code_row:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text("❌ Invalid redeem code.")
         return
 
@@ -13114,7 +13114,7 @@ async def redeem_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     # Check usage limit
     if usage_limit is not None and usage_count >= usage_limit:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text("❌ This redeem code has reached its usage limit.")
         return
 
@@ -13124,7 +13124,7 @@ async def redeem_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         (user.id, code_input)
     )
     if cursor.fetchone():
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text("❌ You already redeemed this code.")
         return
 
@@ -13176,7 +13176,7 @@ async def redeem_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     )
 
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     msg = build_redeem_success_msg(code_input, rewards, random_lines)
     await update.message.reply_text(msg, parse_mode="HTML")
@@ -13201,14 +13201,14 @@ async def daily_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     today = _safari_reset_date()
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT last_daily_claim FROM users WHERE user_id = ?", (user.id,))
     row = cursor.fetchone()
 
     # Cooldown — already claimed this reset cycle
     if row and row[0] == today:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text(
             "<b>You have already claimed today's Daily Reward.</b>\n\n"
             "<i>Come back after the next reset.</i>",
@@ -13234,7 +13234,7 @@ async def daily_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     await update.message.reply_text(
         "<b><u>Your Daily Rewards</u></b>\n\n"
@@ -13255,13 +13255,13 @@ async def list_codes(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if user.id not in HEAD_ADMIN_IDS:
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT code, usage_count, usage_limit, rewards, created_at FROM redeem_codes ORDER BY created_at DESC"
     )
     rows = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not rows:
         await update.message.reply_text("📋 No redeem codes found.")
@@ -13334,7 +13334,7 @@ async def rmcode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     code_input = context.args[0].strip().upper()
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT usage_count, usage_limit FROM redeem_codes WHERE code = ?",
@@ -13343,7 +13343,7 @@ async def rmcode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     row = cursor.fetchone()
 
     if not row:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text(f"❌ Code <code>{code_input}</code> does not exist.", parse_mode="HTML")
         return
 
@@ -13353,7 +13353,7 @@ async def rmcode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     #   - Infinite limit (usage_limit IS NULL), OR
     #   - Limit not yet reached (usage_count < usage_limit)
     if usage_limit is not None and usage_count >= usage_limit:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text(
             f"⚠️ Code <code>{code_input}</code> is already exhausted (used {usage_count}/{usage_limit}).\n"
             f"It cannot be expired again.",
@@ -13370,7 +13370,7 @@ async def rmcode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         (new_limit, code_input)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     limit_label = "∞ (infinite)" if usage_limit is None else str(usage_limit)
     await update.message.reply_text(
@@ -13443,14 +13443,14 @@ NOVAPOKE_PAGE_SIZE = 20
 
 def get_user_settings(user_id: int) -> dict:
     """Fetches user settings or returns defaults."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT sort_mode, sort_order, display_mode, show_numbering FROM user_settings WHERE user_id = ?",
         (user_id,)
     )
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if row:
         return {"sort_mode": row[0], "sort_order": row[1], "display_mode": row[2], "show_numbering": bool(row[3])}
     return {"sort_mode": "level", "sort_order": "desc", "display_mode": "nature", "show_numbering": True}
@@ -13458,7 +13458,7 @@ def get_user_settings(user_id: int) -> dict:
 
 def save_user_settings(user_id: int, **kwargs):
     """Saves user settings fields."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)", (user_id,)
@@ -13466,7 +13466,7 @@ def save_user_settings(user_id: int, **kwargs):
     for key, val in kwargs.items():
         cursor.execute(f"UPDATE user_settings SET {key} = ? WHERE user_id = ?", (val, user_id))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 def get_sort_sql_key(sort_mode: str) -> str:
@@ -13561,7 +13561,7 @@ def get_user_pokemon_page(user_id: int, page: int, settings: dict) -> tuple:
             caught_at, COALESCE(shiny, 0), COALESCE(is_favorite, 0),
             COALESCE(nickname, ''), COALESCE(special_tag, '')"""
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
 
     cursor.execute("SELECT COUNT(*) FROM user_pokemon WHERE user_id = ?", (user_id,))
@@ -13584,7 +13584,7 @@ def get_user_pokemon_page(user_id: int, page: int, settings: dict) -> tuple:
     )
     non_fav_rows = cursor.fetchall()
 
-    conn.close()
+    pass  # connection reused (persistent)
 
     all_rows = fav_rows + non_fav_rows
     page_rows = all_rows[offset: offset + NOVAPOKE_PAGE_SIZE]
@@ -14090,7 +14090,7 @@ async def starterkit_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     # ── Atomic claim: check-and-set in a single transaction ──────────────────
-    conn   = sqlite3.connect("trainers.db")
+    conn   = get_db()
     cursor = conn.cursor()
     try:
         cursor.execute(
@@ -14099,13 +14099,13 @@ async def starterkit_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         )
         row = cursor.fetchone()
         if not row:
-            conn.close()
+            pass  # connection reused (persistent)
             await msg.reply_text("❌ Could not find your trainer data. Try /start first.")
             return
 
         already_claimed = row[0]
         if already_claimed:
-            conn.close()
+            pass  # connection reused (persistent)
             await msg.reply_text(
                 "<b>You have already claimed your Starter Kit!</b>",
                 parse_mode="HTML"
@@ -14115,7 +14115,7 @@ async def starterkit_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         # ── Pick random Mega Stone ────────────────────────────────────────────
         eligible = _starterkit_eligible_stones()
         if not eligible:
-            conn.close()
+            pass  # connection reused (persistent)
             await msg.reply_text("❌ No eligible Mega Stones available. Please contact an admin.")
             return
         chosen_stone = random.choice(eligible)
@@ -14145,13 +14145,13 @@ async def starterkit_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         conn.commit()
     except Exception as _e:
         conn.rollback()
-        conn.close()
+        pass  # connection reused (persistent)
         logger.error(f"[starterkit] DB error for user {user.id}: {_e}")
         await msg.reply_text("❌ An error occurred. Please try again later.")
         return
     finally:
         try:
-            conn.close()
+            pass  # connection reused (persistent)
         except Exception:
             pass
 
@@ -14282,7 +14282,7 @@ async def query_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     query_text = " ".join(context.args)
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur = conn.cursor()
     cur.execute("SELECT COUNT(*) FROM queries")
     count = (cur.fetchone()[0] or 0) + 1
@@ -14293,7 +14293,7 @@ async def query_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         (query_id, user.id, uname, trainer_name, query_text, int(time.time()))
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     await update.message.reply_text(
         f"Query <b>{query_id}</b> submitted!\n\nWe'll get back to you soon.",
@@ -14389,7 +14389,7 @@ def _clear_safari_state_full(user_id: int, context: ContextTypes.DEFAULT_TYPE) -
                 'safari_current_encounter_id']:
         context.user_data.pop(key, None)
     # Clear both the daily-use record and the active session record
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """UPDATE users
@@ -14400,7 +14400,7 @@ def _clear_safari_state_full(user_id: int, context: ContextTypes.DEFAULT_TYPE) -
         (user_id,)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 def _safari_spawn_pokemon(region: str) -> tuple:
@@ -14479,11 +14479,11 @@ async def safari_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT current_region, nova_rupee FROM users WHERE user_id = ?", (user.id,))
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not row:
         await update.message.reply_text("You need to register first! Use /start.")
@@ -14548,14 +14548,14 @@ async def safari_enter_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
     # ── end daily check ──────────────────────────────────────────────────────
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT nova_rupee FROM users WHERE user_id = ?", (user.id,))
     row = cursor.fetchone()
 
     if not row:
         await query.answer("Could not find your trainer data.", show_alert=True)
-        conn.close()
+        pass  # connection reused (persistent)
         return
 
     balance = row[0] or 0
@@ -14565,13 +14565,13 @@ async def safari_enter_callback(update: Update, context: ContextTypes.DEFAULT_TY
             f"Not enough NovaRupees! You need {SAFARI_ENTRY_FEE} 💴.",
             show_alert=True
         )
-        conn.close()
+        pass  # connection reused (persistent)
         return
 
     new_balance = balance - SAFARI_ENTRY_FEE
     cursor.execute("UPDATE users SET nova_rupee = ? WHERE user_id = ?", (new_balance, user.id))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     context.user_data['safari_active']       = True
     context.user_data['safari_region']       = region
@@ -14908,7 +14908,7 @@ async def safari_throw_ball_callback(update: Update, context: ContextTypes.DEFAU
         initial_moves = await compute_initial_moveset(enc['id'], enc['level'])
         moves_json = json.dumps(initial_moves)
 
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
             INSERT INTO user_pokemon
@@ -14923,7 +14923,7 @@ async def safari_throw_ball_callback(update: Update, context: ContextTypes.DEFAU
         ))
         new_pkmn_id = cursor.lastrowid
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
 
         context.user_data['safari_encounter'] = None
         context.user_data['safari_in_action_menu'] = False
@@ -15054,7 +15054,7 @@ def _cancel_trade(trade_id: str) -> None:
 
 def _get_pokemon_by_db_id(pk_db_id: int) -> dict | None:
     """Fetches a full user_pokemon row as a dict, or None if not found."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT id, user_id, pokemon_id, pokemon_name, level, exp, nature,
@@ -15066,7 +15066,7 @@ def _get_pokemon_by_db_id(pk_db_id: int) -> dict | None:
         (pk_db_id,),
     )
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         return None
     keys = [
@@ -15080,14 +15080,14 @@ def _get_pokemon_by_db_id(pk_db_id: int) -> dict | None:
 
 def _get_active_squad_ids(user_id: int) -> list:
     """Returns the list of pokemon DB ids in the user's active squad."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT pokemon_ids FROM user_squads WHERE user_id = ? AND is_active = 1",
         (user_id,),
     )
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if row:
         try:
             return json.loads(row[0]) or []
@@ -15098,11 +15098,11 @@ def _get_active_squad_ids(user_id: int) -> list:
 
 def _count_user_pokemon(user_id: int) -> int:
     """Returns the total number of pokemon owned by a user."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT COUNT(*) FROM user_pokemon WHERE user_id = ?", (user_id,))
     count = cursor.fetchone()[0]
-    conn.close()
+    pass  # connection reused (persistent)
     return count
 
 
@@ -15683,7 +15683,7 @@ async def trd_cf_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
 
         # Swap ownership — transfer ALL data (only user_id changes; all stats preserved)
-        conn   = sqlite3.connect("trainers.db")
+        conn   = get_db()
         cursor = conn.cursor()
         # pkmn1 (initiator's) → target
         cursor.execute(
@@ -15696,7 +15696,7 @@ async def trd_cf_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             (session["initiator_id"], session["pokemon_2"]),
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
 
         initiator_id   = session["initiator_id"]
         initiator_name = session["initiator_name"]
@@ -15815,7 +15815,7 @@ ADMIN_PENDING = {}  # user_id -> {action, data}
 # ── DB helpers ────────────────────────────────────────────────────────────────
 
 def _ap_db() -> sqlite3.Connection:
-    return sqlite3.connect("trainers.db")
+    return get_db()
 
 
 def _ap_is_admin(user_id: int) -> bool:
@@ -15826,7 +15826,7 @@ def _ap_is_admin(user_id: int) -> bool:
     cur = conn.cursor()
     cur.execute("SELECT 1 FROM admins WHERE user_id = ?", (user_id,))
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     return bool(row)
 
 
@@ -15836,7 +15836,7 @@ def _ap_is_head_admin(user_id: int) -> bool:
     cur = conn.cursor()
     cur.execute("SELECT 1 FROM head_admins WHERE user_id = ?", (user_id,))
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     return bool(row)
 
 
@@ -15849,7 +15849,7 @@ def _ap_get_admins() -> list:
     cur = conn.cursor()
     cur.execute("SELECT user_id, username, first_name FROM admin_details ORDER BY first_name")
     rows = cur.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
     return rows
 
 
@@ -15858,7 +15858,7 @@ def _ap_get_head_admins() -> list:
     cur = conn.cursor()
     cur.execute("SELECT user_id, username, first_name FROM head_admin_details ORDER BY first_name")
     rows = cur.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
     return rows
 
 
@@ -15875,7 +15875,7 @@ def _ap_lookup_user(query_str: str) -> dict | None:
         )
         row = cur.fetchone()
         if row:
-            conn.close()
+            pass  # connection reused (persistent)
             return {"user_id": row[0], "username": row[1], "trainer_name": row[2],
                     "region": row[3], "balance": row[4] or 0}
     except ValueError:
@@ -15888,7 +15888,7 @@ def _ap_lookup_user(query_str: str) -> dict | None:
     )
     row = cur.fetchone()
     if row:
-        conn.close()
+        pass  # connection reused (persistent)
         return {"user_id": row[0], "username": row[1], "trainer_name": row[2],
                 "region": row[3], "balance": row[4] or 0}
     # Try trainer name
@@ -15897,7 +15897,7 @@ def _ap_lookup_user(query_str: str) -> dict | None:
         (query_str.lower(),)
     )
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if row:
         return {"user_id": row[0], "username": row[1], "trainer_name": row[2],
                 "region": row[3], "balance": row[4] or 0}
@@ -15920,7 +15920,7 @@ def _ap_get_trainer_full(user_id: int) -> dict | None:
         (user_id,)
     )
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         return None
     return {
@@ -15947,7 +15947,7 @@ def _ap_get_trainer_exp(user_id: int) -> tuple[str, int] | None:
     cur = conn.cursor()
     cur.execute("SELECT trainer_name, COALESCE(trainer_exp, 0) FROM users WHERE user_id = ?", (user_id,))
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         return None
     return (row[0] or str(user_id)), row[1]
@@ -16015,7 +16015,7 @@ def is_user_banned(user_id: int) -> bool:
     cur.execute("SELECT 1 FROM banned_users WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?)",
                 (user_id, int(time.time())))
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     return bool(row)
 
 
@@ -16121,7 +16121,7 @@ def _ap_log(admin_id: int, admin_name: str, action: str, target_id: int | None, 
         (admin_id, admin_name, action, target_id, target_name, now_str)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 def _ap_get_stats() -> dict:
@@ -16166,7 +16166,7 @@ def _ap_get_stats() -> dict:
     cur.execute("SELECT COUNT(*) FROM user_pokemon WHERE caught_at > ?", (now_ts - 86400,))
     caught_today = cur.fetchone()[0]
 
-    conn.close()
+    pass  # connection reused (persistent)
     return {
         "trainers": trainers, "pokemon_total": pokemon_total,
         "codes_redeemed": codes_r, "camps": camps, "safari_visits": safari_visits,
@@ -16182,7 +16182,7 @@ def _ap_get_active_battles() -> list:
         """SELECT u.user_id, u.trainer_name FROM users u WHERE u.active_battle = 1"""
     )
     rows = cur.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
     return rows
 
 
@@ -16193,7 +16193,7 @@ def _ap_get_codes() -> list:
         "SELECT code, rewards, usage_count, usage_limit, created_at FROM redeem_codes ORDER BY created_at DESC"
     )
     rows = cur.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
     return rows
 
 
@@ -16203,10 +16203,10 @@ def _ap_get_maintenance_mode() -> bool:
     try:
         cur.execute("SELECT value FROM bot_settings WHERE key = 'maintenance_mode'")
         row = cur.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         return bool(row and row[0] == '1')
     except Exception:
-        conn.close()
+        pass  # connection reused (persistent)
         return False
 
 
@@ -16218,7 +16218,7 @@ def _ap_set_maintenance_mode(enabled: bool):
         ('1' if enabled else '0',)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 def _ap_ensure_tables():
@@ -16280,7 +16280,7 @@ def _ap_ensure_tables():
             (owner_id,)
         )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 # ── Keyboards ─────────────────────────────────────────────────────────────────
@@ -16503,7 +16503,7 @@ async def add_log_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     rows = cur.fetchall()
     cur.execute("SELECT COUNT(*) FROM admin_logs WHERE target_id = ?", (target_id,))
     total = cur.fetchone()[0]
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not rows:
         await update.message.reply_text(f"📜 No admin-action log entries found for {display_name} (ID: {target_id}).")
@@ -16644,7 +16644,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         cur = conn.cursor()
         cur.execute("SELECT first_name, username FROM admin_details WHERE user_id = ?", (target_id,))
         row = cur.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         name = (row[0] if row else None) or str(target_id)
         kb = InlineKeyboardMarkup([
             [InlineKeyboardButton("Yes", callback_data=f"ap_rm_admin_do:{target_id}"),
@@ -16667,7 +16667,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         cur.execute("DELETE FROM admins WHERE user_id = ?", (target_id,))
         cur.execute("DELETE FROM admin_details WHERE user_id = ?", (target_id,))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         if target_id in ADMIN_IDS:
             ADMIN_IDS.remove(target_id)
         _ap_log(user.id, user.first_name or str(user.id), f"Removed admin: {name}", target_id, name)
@@ -16706,7 +16706,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         cur = conn.cursor()
         cur.execute("SELECT first_name FROM head_admin_details WHERE user_id = ?", (target_id,))
         row = cur.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         name = (row[0] if row else None) or str(target_id)
         kb = InlineKeyboardMarkup([
             [InlineKeyboardButton("Yes", callback_data=f"ap_rm_hadmin_do:{target_id}"),
@@ -16732,7 +16732,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         cur.execute("DELETE FROM head_admins WHERE user_id = ?", (target_id,))
         cur.execute("DELETE FROM head_admin_details WHERE user_id = ?", (target_id,))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         _ap_log(user.id, user.first_name or str(user.id), f"Removed head admin: {name}", target_id, name)
         await query.edit_message_text(
             f"✅ {name} has been removed from Head Admins.",
@@ -16917,7 +16917,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             (target_id,)
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         _clear_battle_lock(target_id)
         info = _ap_get_trainer_full(target_id)
         name = info["trainer_name"] if info else str(target_id)
@@ -16950,7 +16950,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             (target_id, "permanent", user.id, now_str)
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         info = _ap_get_trainer_full(target_id)
         name = info["trainer_name"] if info else str(target_id)
         _ap_log(user.id, user.first_name or str(user.id), "Permanent ban", target_id, name)
@@ -16978,7 +16978,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         cur = conn.cursor()
         cur.execute("DELETE FROM banned_users WHERE user_id = ?", (target_id,))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         info = _ap_get_trainer_full(target_id)
         name = info["trainer_name"] if info else str(target_id)
         _ap_log(user.id, user.first_name or str(user.id), "Unban", target_id, name)
@@ -17134,7 +17134,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         cur = conn.cursor()
         cur.execute("UPDATE users SET active_battle = 0")
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         battle_last_activity.clear()
         battle_callback_last.clear()
         _ap_log(user.id, user.first_name or str(user.id), "Reset all battle locks", None, None)
@@ -17150,7 +17150,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         cur = conn.cursor()
         cur.execute("UPDATE users SET active_battle = 0")
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         battle_last_activity.clear()
         battle_callback_last.clear()
         _ap_log(user.id, user.first_name or str(user.id), "Cleared stuck battles", None, None)
@@ -17224,7 +17224,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         cur = conn.cursor()
         cur.execute("SELECT COUNT(*), SUM(usage_count), SUM(usage_limit) FROM redeem_codes")
         row = cur.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         total = row[0] or 0
         redeemed = row[1] or 0
         available = row[2] or 0
@@ -17387,7 +17387,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         rows = cur.fetchall()
         cur.execute("SELECT COUNT(*) FROM admin_logs")
         total = cur.fetchone()[0]
-        conn.close()
+        pass  # connection reused (persistent)
 
         if not rows:
             await query.edit_message_text(
@@ -17572,7 +17572,7 @@ async def _ap_execute_poke_action(update, context, admin_user, pa: str, target_i
                 (poke_db_id, target_id))
     prow = cur.fetchone()
     if not prow:
-        conn.close()
+        pass  # connection reused (persistent)
         await update.message.reply_text("❌ Pokémon not found for that trainer.")
         ADMIN_PENDING.pop(admin_user.id, None)
         return
@@ -17605,12 +17605,12 @@ async def _ap_execute_poke_action(update, context, admin_user, pa: str, target_i
         )
         result_msg = f"✅ {pname}'s IVs have been randomized."
     else:
-        conn.close()
+        pass  # connection reused (persistent)
         ADMIN_PENDING.pop(admin_user.id, None)
         return
 
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     info = _ap_get_trainer_full(target_id)
     name = info["trainer_name"] if info else str(target_id)
@@ -17663,7 +17663,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
             (new_id, uname, fname)
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         if new_id not in ADMIN_IDS:
             ADMIN_IDS.append(new_id)
         _ap_log(user.id, user.first_name or str(user.id), f"Added admin ID:{new_id}", new_id, fname)
@@ -17694,7 +17694,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
             (new_id, uname, fname)
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         _ap_log(user.id, user.first_name or str(user.id), f"Added head admin ID:{new_id}", new_id, fname)
         ADMIN_PENDING.pop(user.id, None)
         await update.message.reply_text(f"✅ Head Admin added: {fname} (ID: {new_id})")
@@ -17752,7 +17752,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cur = conn.cursor()
         cur.execute("UPDATE users SET nova_rupee = COALESCE(nova_rupee,0) + ? WHERE user_id = ?", (amount, target_id))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         info = _ap_get_trainer_full(target_id)
         name = info["trainer_name"] if info else str(target_id)
         _ap_log(user.id, user.first_name or str(user.id), f"Added {amount} NovaRupees", target_id, name)
@@ -17774,7 +17774,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cur = conn.cursor()
         cur.execute("UPDATE users SET nova_rupee = MAX(0, COALESCE(nova_rupee,0) - ?) WHERE user_id = ?", (amount, target_id))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         info = _ap_get_trainer_full(target_id)
         name = info["trainer_name"] if info else str(target_id)
         _ap_log(user.id, user.first_name or str(user.id), f"Removed {amount} NovaRupees", target_id, name)
@@ -17797,7 +17797,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cur = conn.cursor()
         cur.execute(f"UPDATE users SET {col} = COALESCE({col},0) + ? WHERE user_id = ?", (amount, target_id))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         info = _ap_get_trainer_full(target_id)
         name = info["trainer_name"] if info else str(target_id)
         _ap_log(user.id, user.first_name or str(user.id), f"Gave {amount}x {col}", target_id, name)
@@ -17820,7 +17820,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cur = conn.cursor()
         cur.execute(f"UPDATE users SET {col} = MAX(0, COALESCE({col},0) - ?) WHERE user_id = ?", (amount, target_id))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         info = _ap_get_trainer_full(target_id)
         name = info["trainer_name"] if info else str(target_id)
         _ap_log(user.id, user.first_name or str(user.id), f"Removed {amount}x {col}", target_id, name)
@@ -18013,7 +18013,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                   ivs.get("special-attack", 0), ivs.get("special-defense", 0), ivs.get("speed", 0),
                   shiny_int, moves_json))
             conn.commit()
-            conn.close()
+            pass  # connection reused (persistent)
             info = _ap_get_trainer_full(target_id)
             name = info["trainer_name"] if info else str(target_id)
             display_name = ("✨ " if shiny else "") + poke_name
@@ -18061,7 +18061,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 (target_id, poke_name_input)
             )
             poke_rows = cur.fetchall()
-            conn.close()
+            pass  # connection reused (persistent)
 
             if not poke_rows:
                 # Fuzzy match fallback
@@ -18069,7 +18069,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 cur2 = conn2.cursor()
                 cur2.execute("SELECT DISTINCT LOWER(pokemon_name) FROM user_pokemon WHERE user_id = ?", (target_id,))
                 owned_names = [r[0] for r in cur2.fetchall()]
-                conn2.close()
+                pass  # connection reused (persistent)
                 suggestions = difflib.get_close_matches(poke_name_input, owned_names, n=3, cutoff=0.3)
                 if suggestions:
                     await update.message.reply_text(
@@ -18146,7 +18146,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cur = conn.cursor()
         cur.execute("UPDATE users SET nova_rupee = COALESCE(nova_rupee,0) + ? WHERE user_id = ?", (amount, target_id))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         _ap_log(user.id, user.first_name or str(user.id), f"Gave {amount} NovaRupees", target_id, target_name)
         ADMIN_PENDING.pop(user.id, None)
         await update.message.reply_text(f"✅ Gave {amount:,} NovaRupees to {target_name}.")
@@ -18182,7 +18182,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cur = conn.cursor()
         cur.execute(f"UPDATE users SET {col} = COALESCE({col},0) + ? WHERE user_id = ?", (amount, target_id))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         _ap_log(user.id, user.first_name or str(user.id), f"Gave {amount}x {col}", target_id, target_name)
         ADMIN_PENDING.pop(user.id, None)
         await update.message.reply_text(f"✅ Gave {amount}x {col.title()} to {target_name}.")
@@ -18202,7 +18202,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cur.execute("UPDATE users SET nova_rupee = COALESCE(nova_rupee,0) + ?", (amount,))
         affected = cur.rowcount
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         _ap_log(user.id, user.first_name or str(user.id), f"Global gave {amount} NovaRupees to all ({affected} trainers)", None, None)
         ADMIN_PENDING.pop(user.id, None)
         await update.message.reply_text(f"✅ Gave {amount:,} NovaRupees to all {affected} trainers.")
@@ -18223,7 +18223,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cur.execute(f"UPDATE users SET {col} = COALESCE({col},0) + ?", (amount,))
         affected = cur.rowcount
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         _ap_log(user.id, user.first_name or str(user.id), f"Global gave {amount}x {col} to all ({affected})", None, None)
         ADMIN_PENDING.pop(user.id, None)
         await update.message.reply_text(f"✅ Gave {amount}x {col.title()} to all {affected} trainers.")
@@ -18237,7 +18237,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cur = conn.cursor()
         cur.execute("SELECT user_id FROM users")
         all_users = [row[0] for row in cur.fetchall()]
-        conn.close()
+        pass  # connection reused (persistent)
         total = len(all_users)
         progress_msg = await update.message.reply_text(f"📢 Sending...\n0/{total}")
         sent_count = 0
@@ -18268,14 +18268,14 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cur.execute("SELECT usage_count, usage_limit FROM redeem_codes WHERE code = ?", (code_input,))
         row = cur.fetchone()
         if not row:
-            conn.close()
+            pass  # connection reused (persistent)
             await update.message.reply_text(f"❌ Code {code_input} not found.")
             return
         usage_count, usage_limit = row
         new_limit = usage_count if usage_count > 0 else 0
         cur.execute("UPDATE redeem_codes SET usage_limit = ? WHERE code = ?", (new_limit, code_input))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         _ap_log(user.id, user.first_name or str(user.id), f"Deleted/expired code {code_input}", None, None)
         ADMIN_PENDING.pop(user.id, None)
         await update.message.reply_text(f"✅ Code {code_input} has been expired/deleted.")
@@ -18308,7 +18308,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 (rewards_json, limit, user.id, int(time.time()), code)
             )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         _ap_log(user.id, user.first_name or str(user.id), f"Created code {code}", None, None)
         ADMIN_PENDING.pop(user.id, None)
         msg = build_gencode_success_msg(code, rewards, limit)
@@ -18341,7 +18341,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
             (target_id, "temporary", user.id, now_str, expires)
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         info = _ap_get_trainer_full(target_id)
         name = info["trainer_name"] if info else str(target_id)
         _ap_log(user.id, user.first_name or str(user.id), f"Temp ban {text_display}", target_id, name)
@@ -18377,7 +18377,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     (target_id, user.id, now_str)
                 )
                 conn.commit()
-                conn.close()
+                pass  # connection reused (persistent)
                 _ap_log(user.id, user.first_name or str(user.id), "Muted", target_id, name)
                 ADMIN_PENDING.pop(user.id, None)
                 await update.message.reply_text(f"🔇 {name} has been muted.")
@@ -18391,7 +18391,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     (target_id, "permanent", user.id, now_str)
                 )
                 conn.commit()
-                conn.close()
+                pass  # connection reused (persistent)
                 _ap_log(user.id, user.first_name or str(user.id), "Permanent ban", target_id, name)
                 ADMIN_PENDING.pop(user.id, None)
                 await update.message.reply_text(f"❌ {name} permanently banned.")
@@ -18441,7 +18441,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         if boost > 0:
             cur.execute("UPDATE users SET boost = COALESCE(boost,0) + ?", (boost,))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         _ap_log(user.id, user.first_name or str(user.id),
                 f"Global gift: {nova}NR {candy}candy {berry}berry {vitamin}vit {boost}boost", None, None)
         ADMIN_PENDING.pop(user.id, None)
@@ -18476,7 +18476,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cur = conn.cursor()
         cur.execute("UPDATE users SET trainer_exp = ? WHERE user_id = ?", (new_exp, target_id))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         # Recalculates rank + triggers every skipped rank reward and rank-up DM
         await check_and_notify_rank_up(context, target_id, target_id, old_exp, new_exp)
         asyncio.create_task(_check_referral_completion(context.bot, target_id))
@@ -18514,7 +18514,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cur = conn.cursor()
         cur.execute("UPDATE users SET trainer_exp = ? WHERE user_id = ?", (new_exp, target_id))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         # Recalculate rank — a downward change never crosses a reward threshold,
         # but we still route through the shared function for consistency.
         await check_and_notify_rank_up(context, target_id, target_id, old_exp, new_exp)
@@ -18552,7 +18552,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cur = conn.cursor()
         cur.execute("UPDATE users SET trainer_exp = ? WHERE user_id = ?", (new_exp, target_id))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         # Recalculates rank, upgrading or downgrading automatically. Rewards /
         # rank-up DMs still only fire for genuine upward crossings (handled
         # internally by check_and_notify_rank_up), same as Add EXP.
@@ -18600,7 +18600,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         cur = conn.cursor()
         cur.execute("UPDATE users SET trainer_exp = ? WHERE user_id = ?", (min_exp, target_id))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         # Set Rank intentionally bypasses check_and_notify_rank_up — no rank
         # rewards and no rank-up DM are given for a manual admin rank set.
         asyncio.create_task(_check_referral_completion(context.bot, target_id))
@@ -18636,7 +18636,7 @@ async def ap_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
             (target_id,)
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         _ap_log(user.id, user.first_name or str(user.id),
                 f"[Rank Management] Reset Rank: {old_rank} → Rookie", target_id, trainer_name)
         ADMIN_PENDING.pop(user.id, None)
@@ -18749,7 +18749,7 @@ def _nc_serialize_battle(handler):
 # ─── DB helpers ───────────────────────────────────────────────────────────────
 
 def _nc_db():
-    return sqlite3.connect("trainers.db")
+    return get_db()
 
 def _nc_save(battle_id: str, data: dict) -> None:
     conn = _nc_db()
@@ -18764,14 +18764,14 @@ def _nc_save(battle_id: str, data: dict) -> None:
          data.get("battle_photo_id"), battle_id)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 def _nc_load(battle_id: str) -> dict | None:
     conn = _nc_db()
     cur  = conn.cursor()
     cur.execute("SELECT * FROM novaclash_battles WHERE battle_id=?", (battle_id,))
     row  = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         return None
     keys = ["battle_id","p1_id","p2_id","p1_name","p2_name",
@@ -18783,11 +18783,11 @@ def _nc_load(battle_id: str) -> dict | None:
 
 def _nc_create(battle_id, p1_id, p1_name, p2_id, p2_name, chat_id, msg_id) -> None:
     # Load challenger's saved defaults (if any)
-    conn_s = sqlite3.connect("trainers.db")
+    conn_s = get_db()
     cur_s  = conn_s.cursor()
     cur_s.execute("SELECT nc_default_settings FROM user_settings WHERE user_id = ?", (p1_id,))
     row_s  = cur_s.fetchone()
-    conn_s.close()
+    pass  # connection reused (persistent)
     saved = {}
     if row_s and row_s[0]:
         try:
@@ -18814,14 +18814,14 @@ def _nc_create(battle_id, p1_id, p1_name, p2_id, p2_name, chat_id, msg_id) -> No
          "pending", json.dumps(settings), "{}", int(time.time()))
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 def _nc_delete(battle_id: str) -> None:
     conn = _nc_db()
     cur  = conn.cursor()
     cur.execute("DELETE FROM novaclash_battles WHERE battle_id=?", (battle_id,))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 def _nc_find_by_player(user_id: int) -> dict | None:
     """Return an active battle session for a player (battle or selecting status only).
@@ -18834,7 +18834,7 @@ def _nc_find_by_player(user_id: int) -> dict | None:
         (user_id, user_id)
     )
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         return None
     return _nc_load(row[0])
@@ -18850,7 +18850,7 @@ def _nc_find_pending_by_player(user_id: int) -> dict | None:
         (user_id,)
     )
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         return None
     return _nc_load(row[0])
@@ -19180,12 +19180,12 @@ def _mega_check_inventory(user_id: int, species_lower: str) -> list[str]:
         return []
 
     # 2. Does the trainer own a Keystone?
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur  = conn.cursor()
     cur.execute("SELECT has_keystone FROM users WHERE user_id=?", (user_id,))
     row = cur.fetchone()
     if not row or not row[0]:
-        conn.close()
+        pass  # connection reused (persistent)
         return []
 
     # 3. Which matching stones does the trainer own (qty ≥ 1)?
@@ -19198,7 +19198,7 @@ def _mega_check_inventory(user_id: int, species_lower: str) -> list[str]:
         srow = cur.fetchone()
         if srow and srow[0] and srow[0] >= 1:
             owned.append(stone)
-    conn.close()
+    pass  # connection reused (persistent)
     return owned
 
 
@@ -19217,7 +19217,7 @@ def _special_form_check_inventory(user_id: int, species_lower: str) -> list[dict
         item_lower, display_name, sprite_slug, pokeapi_slug, button_label, types
     """
     results = []
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur  = conn.cursor()
     for (sp, item_lower), form_info in SPECIAL_FORM_DATA.items():
         if sp != species_lower:
@@ -19239,7 +19239,7 @@ def _special_form_check_inventory(user_id: int, species_lower: str) -> list[dict
                 "button_label": button_label,
                 "types":        types,
             })
-    conn.close()
+    pass  # connection reused (persistent)
     return results
 
 
@@ -19761,7 +19761,7 @@ def _apply_nr_cap(user_id: int, requested_amount: int) -> int:
     if requested_amount <= 0:
         return 0
     today = _safari_reset_date()
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur  = conn.cursor()
     cur.execute(
         "SELECT daily_nr_earned, daily_nr_cycle FROM users WHERE user_id = ?",
@@ -19769,7 +19769,7 @@ def _apply_nr_cap(user_id: int, requested_amount: int) -> int:
     )
     row = cur.fetchone()
     if not row:
-        conn.close()
+        pass  # connection reused (persistent)
         return requested_amount  # Unregistered user — no cap tracking yet
 
     earned, cycle = row
@@ -19795,7 +19795,7 @@ def _apply_nr_cap(user_id: int, requested_amount: int) -> int:
         )
         conn.commit()
 
-    conn.close()
+    pass  # connection reused (persistent)
     return actual
 
 # ─── Reward helpers ───────────────────────────────────────────────────────────
@@ -19812,7 +19812,7 @@ def _nc_award_rupees(user_id: int, amount: int) -> int:
     cur  = conn.cursor()
     cur.execute("UPDATE users SET nova_rupee = COALESCE(nova_rupee,0) + ? WHERE user_id=?", (actual, user_id))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     return actual
 
 def _nc_deduct_rupees(user_id: int, amount: int) -> None:
@@ -19820,18 +19820,18 @@ def _nc_deduct_rupees(user_id: int, amount: int) -> None:
     cur  = conn.cursor()
     cur.execute("UPDATE users SET nova_rupee = MAX(0, COALESCE(nova_rupee,0) - ?) WHERE user_id=?", (amount, user_id))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 # ─── Daily NR limit notification helpers ─────────────────────────────────────
 
 def _is_daily_nr_over_cap(user_id: int) -> bool:
     """Returns True if the user has already hit the 5,000 NR daily cap today."""
     today = _safari_reset_date()
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur  = conn.cursor()
     cur.execute("SELECT daily_nr_earned, daily_nr_cycle FROM users WHERE user_id = ?", (user_id,))
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         return False
     earned, cycle = row
@@ -19845,11 +19845,11 @@ def _should_notify_daily_nr_limit(user_id: int) -> bool:
     if not _is_daily_nr_over_cap(user_id):
         return False
     today = _safari_reset_date()
-    conn  = sqlite3.connect("trainers.db")
+    conn  = get_db()
     cur   = conn.cursor()
     cur.execute("SELECT daily_nr_limit_notified FROM users WHERE user_id = ?", (user_id,))
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         return False
     return (row[0] or "") != today
@@ -19858,14 +19858,14 @@ def _should_notify_daily_nr_limit(user_id: int) -> bool:
 def _mark_nr_limit_notified(user_id: int) -> None:
     """Mark the daily NR limit notification as sent for today's cycle."""
     today = _safari_reset_date()
-    conn  = sqlite3.connect("trainers.db")
+    conn  = get_db()
     cur   = conn.cursor()
     cur.execute(
         "UPDATE users SET daily_nr_limit_notified = ? WHERE user_id = ?",
         (today, user_id)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 # Message sent once when a trainer first hits the 5,000 NR daily cap.
@@ -21271,7 +21271,7 @@ async def topnr_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     is_dm = update.effective_chat.type == "private"
 
     # Always query fresh — no caching
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     excl_sql, excl_params = _leaderboard_exclusion_sql("user_id")
     cursor.execute(
@@ -21286,7 +21286,7 @@ async def topnr_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         excl_params
     )
     rows = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not rows:
         await update.message.reply_text(
@@ -21327,7 +21327,7 @@ async def topdex_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     is_dm = update.effective_chat.type == "private"
 
     # Single efficient query — one pass over user_pokemon, grouped per trainer
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     excl_sql, excl_params = _leaderboard_exclusion_sql("u.user_id")
     cursor.execute(
@@ -21348,7 +21348,7 @@ async def topdex_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         excl_params
     )
     rows = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not rows:
         await update.message.reply_text(
@@ -21390,7 +21390,7 @@ async def topbond_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # pokemon_bond value (DESC), then keep only the top 10 trainers.
     # We use MAX() so that SQLite picks the bond value, then we join back to
     # retrieve the matching row's name / shiny / special_tag.
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     excl_sql, excl_params = _leaderboard_exclusion_sql("u.user_id")
     cursor.execute(
@@ -21419,7 +21419,7 @@ async def topbond_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         excl_params
     )
     rows = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not rows:
         await update.message.reply_text(
@@ -21459,7 +21459,7 @@ async def toprank_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     is_dm = update.effective_chat.type == "private"
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     excl_sql, excl_params = _leaderboard_exclusion_sql("user_id")
     cursor.execute(
@@ -21474,7 +21474,7 @@ async def toprank_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         excl_params
     )
     rows = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not rows:
         await update.message.reply_text("No trainers found yet!", parse_mode="HTML")
@@ -21503,7 +21503,7 @@ async def topexp_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
     is_dm = update.effective_chat.type == "private"
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     excl_sql, excl_params = _leaderboard_exclusion_sql("user_id")
     cursor.execute(
@@ -21518,7 +21518,7 @@ async def topexp_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         excl_params
     )
     rows = cursor.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not rows:
         await update.message.reply_text("No trainers found yet!", parse_mode="HTML")
@@ -21759,7 +21759,7 @@ async def _get_active_team_for_card(user_id: int) -> list:
     pokemon_ids = json.loads(squad[2] or "[]")
     if not pokemon_ids:
         return slots
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     for i, pid in enumerate(pokemon_ids[:6]):
         cursor.execute(
@@ -21769,7 +21769,7 @@ async def _get_active_team_for_card(user_id: int) -> list:
         row = cursor.fetchone()
         if row:
             slots[i] = {"pokemon_id": row[0], "shiny": bool(row[1])}
-    conn.close()
+    pass  # connection reused (persistent)
     return slots
 
 
@@ -21870,7 +21870,7 @@ async def mystats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await update.message.reply_text("You need to register first with /start.")
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT trainer_name, COALESCE(trainer_exp, 0), "
@@ -21887,7 +21887,7 @@ async def mystats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         "SELECT COUNT(DISTINCT pokemon_id) FROM user_pokemon WHERE user_id = ?", (user.id,)
     )
     dex_row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not row:
         await update.message.reply_text("You need to register first with /start.")
@@ -21998,7 +21998,7 @@ def _gen_referral_code(user_id: int) -> str:
 
 def _ensure_referral_code(user_id: int) -> str:
     """Get or create a referral code for the trainer."""
-    conn   = sqlite3.connect("trainers.db")
+    conn   = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT referral_code FROM users WHERE user_id = ?", (user_id,))
     row = cursor.fetchone()
@@ -22007,37 +22007,37 @@ def _ensure_referral_code(user_id: int) -> str:
         code = _gen_referral_code(user_id)
         cursor.execute("UPDATE users SET referral_code = ? WHERE user_id = ?", (code, user_id))
         conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     return code
 
 
 def _get_valid_referral_count(user_id: int) -> int:
     """Return how many valid referrals this trainer has."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT COUNT(*) FROM referrals WHERE referrer_id = ? AND is_valid = 1", (user_id,)
     )
     count = cursor.fetchone()[0]
-    conn.close()
+    pass  # connection reused (persistent)
     return count
 
 
 def _get_total_referral_count(user_id: int) -> int:
     """Return total referrals (including pending)."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT COUNT(*) FROM referrals WHERE referrer_id = ?", (user_id,)
     )
     count = cursor.fetchone()[0]
-    conn.close()
+    pass  # connection reused (persistent)
     return count
 
 
 async def _check_referral_milestones(bot, referrer_id: int, valid_count: int) -> None:
     """Check and grant any newly unlocked referral milestones."""
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
 
     for req_count, reward_desc, reward_fn in REFERRAL_MILESTONES:
@@ -22070,18 +22070,18 @@ async def _check_referral_milestones(bot, referrer_id: int, valid_count: int) ->
         except Exception:
             pass
 
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 async def referral_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show the trainer's referral stats and unique invite link."""
     user = update.effective_user
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT trainer_name FROM users WHERE user_id = ?", (user.id,))
     row = cursor.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not row:
         await update.message.reply_text("You haven't registered yet! Type /start to begin your journey.")
@@ -22137,7 +22137,7 @@ async def _process_referral_start(bot, referred_id: int, code: str) -> None:
     Called when a new trainer registers via a referral link.
     Stores the pending referral (not yet valid) and notifies the referrer.
     """
-    conn   = sqlite3.connect("trainers.db")
+    conn   = get_db()
     cursor = conn.cursor()
 
     # Find referrer by code
@@ -22145,20 +22145,20 @@ async def _process_referral_start(bot, referred_id: int, code: str) -> None:
     referrer_row = cursor.fetchone()
 
     if not referrer_row:
-        conn.close()
+        pass  # connection reused (persistent)
         return
 
     referrer_id, referrer_name = referrer_row
 
     # Self-referral guard
     if referrer_id == referred_id:
-        conn.close()
+        pass  # connection reused (persistent)
         return
 
     # Already referred guard
     cursor.execute("SELECT 1 FROM referrals WHERE referred_id = ?", (referred_id,))
     if cursor.fetchone():
-        conn.close()
+        pass  # connection reused (persistent)
         return
 
     # Get referred trainer name
@@ -22177,7 +22177,7 @@ async def _process_referral_start(bot, referred_id: int, code: str) -> None:
         (referrer_id, referred_id)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     # Notify referrer
     notif = (
@@ -22197,7 +22197,7 @@ async def _check_referral_completion(bot, referred_id: int) -> None:
     Called whenever a referred trainer earns EXP or catches a Pokémon.
     Validates the referral if conditions are met (Elite rank + 100 catches).
     """
-    conn   = sqlite3.connect("trainers.db")
+    conn   = get_db()
     cursor = conn.cursor()
 
     # Is this user referred?
@@ -22206,7 +22206,7 @@ async def _check_referral_completion(bot, referred_id: int) -> None:
     )
     ref_row = cursor.fetchone()
     if not ref_row or ref_row[2]:  # Not referred or already valid
-        conn.close()
+        pass  # connection reused (persistent)
         return
 
     ref_db_id, referrer_id, _ = ref_row
@@ -22229,7 +22229,7 @@ async def _check_referral_completion(bot, referred_id: int) -> None:
     reached_catches = catch_count >= REFERRAL_VALID_CATCHES
 
     if not (reached_elite and reached_catches):
-        conn.close()
+        pass  # connection reused (persistent)
         return
 
     # Mark referral as valid
@@ -22252,7 +22252,7 @@ async def _check_referral_completion(bot, referred_id: int) -> None:
     valid_count_row = cursor.fetchone()
     valid_count = valid_count_row[0] if valid_count_row else 0
 
-    conn.close()
+    pass  # connection reused (persistent)
 
     # Notify referrer of completion
     notif = (
@@ -22537,7 +22537,7 @@ async def novaclash(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     r1 = cur.fetchone()
     cur.execute("SELECT trainer_name FROM users WHERE user_id=?", (opponent.id,))
     r2 = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     p1_name = r1[0] if r1 else user.first_name
     p2_name = r2[0] if r2 else opponent.first_name
@@ -22872,7 +22872,7 @@ async def nc_save_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     # Persist settings into user_settings table
     settings_json = json.dumps(data["settings"])
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur  = conn.cursor()
     cur.execute("INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)", (user.id,))
     cur.execute(
@@ -22880,7 +22880,7 @@ async def nc_save_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         (settings_json, user.id)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     await query.answer("Settings Saved", show_alert=True)
     # Stay on settings page (just refresh it in case text changed)
@@ -22926,11 +22926,11 @@ async def nc_reset_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await query.answer("Settings can only be changed before the battle starts.", show_alert=True)
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur  = conn.cursor()
     cur.execute("SELECT nc_default_settings FROM user_settings WHERE user_id = ?", (user.id,))
     row  = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     saved = {}
     if row and row[0]:
         try:
@@ -22979,7 +22979,7 @@ async def _nc_send_team_select(context, battle_id: str, player_id: int, data: di
         row = cur.fetchone()
         if row:
             squad_info.append((row[0], row[1], row[2], bool(row[3])))
-    conn.close()
+    pass  # connection reused (persistent)
 
     is_p1 = (player_id == data["p1_id"])
     sel   = data["battle_state"].get("sel1" if is_p1 else "sel2", [])
@@ -23077,7 +23077,7 @@ async def nc_seldesel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         row = cur.fetchone()
         if row:
             squad_info.append((row[0], row[1], row[2], bool(row[3])))
-    conn.close()
+    pass  # connection reused (persistent)
 
     await query.answer()
     await query.edit_message_text(
@@ -23092,7 +23092,7 @@ async def _nc_is_restricted_by_db(db_id: int) -> bool:
     cur  = conn.cursor()
     cur.execute("SELECT pokemon_id FROM user_pokemon WHERE id=?", (db_id,))
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         return False
     return await _nc_is_restricted(row[0])
@@ -23143,7 +23143,7 @@ async def _nc_load_team(player_id: int, db_ids: list) -> list:
             (db_id, player_id)
         )
         row = cur.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         if not row:
             logger.error(f"_nc_load_team: no user_pokemon row for db_id={db_id} player_id={player_id}")
             continue
@@ -24094,7 +24094,7 @@ async def nc_mega_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     # ── Fetch Mega stats from PokéAPI ─────────────────────────────────────────
     # Retrieve the trainer's IVs/EVs/Nature from the DB for precise calc
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur  = conn.cursor()
     cur.execute(
         "SELECT iv_hp,iv_atk,iv_def,iv_spa,iv_spd,iv_spe,"
@@ -24103,7 +24103,7 @@ async def nc_mega_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         (pkmn.get("db_id", 0),)
     )
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if row:
         ivs = {
@@ -24488,7 +24488,7 @@ async def nc_special_transform_callback(update: Update, context: ContextTypes.DE
 
     # ── Inventory check (challenge battles only; RC bypasses) ─────────────────
     if not _is_rc_battle(battle_id):
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cur  = conn.cursor()
         cur.execute(
             "SELECT quantity FROM user_stones "
@@ -24496,7 +24496,7 @@ async def nc_special_transform_callback(update: Update, context: ContextTypes.DE
             (user.id, item_lower),
         )
         irow = cur.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         if not irow or not irow[0] or irow[0] < 1:
             await query.answer("You don't have the required transformation item.", show_alert=True)
             return
@@ -24920,7 +24920,7 @@ async def _nc_end_battle(query, context, battle_id: str,
         cur.execute("UPDATE users SET trainer_exp = COALESCE(trainer_exp,0) + 50 WHERE user_id = ?",
                     (winner_id,))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
         asyncio.create_task(check_and_notify_rank_up(context, winner_id, data.get("chat_id", winner_id), _old_te2, _old_te2 + 50))
         cosmic_nr_text = f"+{actual_cosmic_nr} NovaRupees\n" if actual_cosmic_nr > 0 else ""
         cosmic_bonus_text = f"\n\n🌌 <b>Cosmic Energy Reward!</b>\n{cosmic_nr_text}+50 Trainer EXP"
@@ -24935,7 +24935,7 @@ async def _nc_end_battle(query, context, battle_id: str,
     cur.execute("UPDATE users SET trainer_exp = COALESCE(trainer_exp,0) + ? WHERE user_id = ?",
                 (nc_trainer_exp, winner_id))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     asyncio.create_task(check_and_notify_rank_up(context, winner_id, data.get("chat_id", winner_id), _old_te4, _old_te4 + nc_trainer_exp))
     log     = bs.get("log", "")
     if actual_win_nr > 0:
@@ -25272,7 +25272,7 @@ def _rc_ensure_columns() -> None:
             conn.commit()
         except Exception:
             pass
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 # ── Moves that return accuracy=None from PokéAPI but never miss ───────────────
@@ -25772,14 +25772,14 @@ def _rc_create(battle_id, p1_id, p1_name, p2_id, p2_name, chat_id, msg_id) -> No
     """Create a pending randomclash battle row using challenger's saved RC settings."""
     _rc_ensure_columns()
 
-    conn_s = sqlite3.connect("trainers.db")
+    conn_s = get_db()
     cur_s  = conn_s.cursor()
     try:
         cur_s.execute("SELECT rc_default_settings FROM user_settings WHERE user_id = ?", (p1_id,))
         row_s = cur_s.fetchone()
     except Exception:
         row_s = None
-    conn_s.close()
+    pass  # connection reused (persistent)
 
     saved = {}
     if row_s and row_s[0]:
@@ -25820,14 +25820,14 @@ def _rc_create(battle_id, p1_id, p1_name, p2_id, p2_name, chat_id, msg_id) -> No
              "pending", json.dumps(settings), "{}", int(time.time()))
         )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 def _rc_save_user_settings(user_id: int, settings: dict) -> None:
     """Persist RC settings as the user's defaults."""
     _rc_ensure_columns()
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cur  = conn.cursor()
         cur.execute("INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)", (user_id,))
         cur.execute(
@@ -25835,7 +25835,7 @@ def _rc_save_user_settings(user_id: int, settings: dict) -> None:
             (json.dumps(settings), user_id)
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
     except Exception as exc:
         logger.error(f"[RANDOMCLASH] save settings failed: {exc}")
 
@@ -26083,7 +26083,7 @@ async def randomclash(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     r1 = cur.fetchone()
     cur.execute("SELECT trainer_name FROM users WHERE user_id=?", (opponent.id,))
     r2 = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     p1_name   = r1[0] if r1 else user.first_name
     p2_name   = r2[0] if r2 else opponent.first_name
@@ -26679,11 +26679,11 @@ async def rc_reset_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     saved = {}
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cur  = conn.cursor()
         cur.execute("SELECT rc_default_settings FROM user_settings WHERE user_id = ?", (user.id,))
         row = cur.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         if row and row[0]:
             saved = json.loads(row[0])
     except Exception:
@@ -27403,7 +27403,7 @@ async def novaban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     cur.execute("SELECT trainer_name FROM users WHERE user_id = ?", (target_id,))
     row = cur.fetchone()
     name = row[0] if row else str(target_id)
-    conn.close()
+    pass  # connection reused (persistent)
 
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     expires_at = (int(time.time()) + duration_secs) if duration_secs else None
@@ -27416,7 +27416,7 @@ async def novaban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         (target_id, ban_type, user.id, now_str, expires_at)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     _ap_log(user.id, user.first_name or str(user.id),
             f"{'Timed' if duration_secs else 'Permanent'} ban via /novaban", target_id, name)
@@ -27454,7 +27454,7 @@ async def novaunban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     conn.commit()
     cur.execute("SELECT trainer_name FROM users WHERE user_id = ?", (target_id,))
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     name = row[0] if row else str(target_id)
     _ap_log(user.id, user.first_name or str(user.id), "Unban via /novaunban", target_id, name)
     await msg.reply_text(f"✅ {name} (ID: {target_id}) has been unbanned.")
@@ -27731,7 +27731,7 @@ async def custom_poke_zeel_callback(update: Update, context: ContextTypes.DEFAUL
         moves_json = json.dumps(await compute_initial_moveset(poke_name, level))
 
         # ── Write to DB ────────────────────────────────────────────────────────
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cur = conn.cursor()
         cur.execute("""
             INSERT INTO user_pokemon
@@ -27747,7 +27747,7 @@ async def custom_poke_zeel_callback(update: Update, context: ContextTypes.DEFAUL
             shiny_int, image_file_id, special_tag, custom_image_fid, moves_json
         ))
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
 
         del CUSTOM_POKE_STATE[user.id]
 
@@ -27981,7 +27981,7 @@ async def add_stone_message_handler(update: Update, context: ContextTypes.DEFAUL
 
         image_url = state["image_url"]
 
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cur  = conn.cursor()
         # Store with image_url; keep file_id field as empty string for schema compat
         cur.execute(
@@ -27989,7 +27989,7 @@ async def add_stone_message_handler(update: Update, context: ContextTypes.DEFAUL
             (stone_name, "", image_url)
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
 
         del ADD_STONE_STATE[user.id]
 
@@ -28013,7 +28013,7 @@ def _get_stone_image(stone_name: str) -> str | None:
     target = _normalize_stone_key(stone_name)
     if not target:
         return None
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur  = conn.cursor()
     try:
         cur.execute("SELECT stone_name, file_id, image_url FROM mega_stone_images")
@@ -28021,13 +28021,13 @@ def _get_stone_image(stone_name: str) -> str | None:
         # Older schema without image_url column
         cur.execute("SELECT stone_name, file_id FROM mega_stone_images")
         rows = cur.fetchall()
-        conn.close()
+        pass  # connection reused (persistent)
         for row in rows:
             if _normalize_stone_key(row[0]) == target:
                 return row[1] if row[1] else None
         return None
     rows = cur.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
     for row in rows:
         if _normalize_stone_key(row[0]) == target:
             # Prefer image_url (new system) over legacy file_id
@@ -28182,11 +28182,11 @@ async def keystone_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await msg.reply_text("⚠️ Please send your trainer name first before using the bot.")
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur  = conn.cursor()
     cur.execute("SELECT COALESCE(has_keystone, 0) FROM users WHERE user_id = ?", (user.id,))
     row  = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     owned = row and row[0]
     if owned:
@@ -28217,11 +28217,11 @@ async def dynamax_band_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await msg.reply_text("⚠️ Please send your trainer name first before using the bot.")
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur  = conn.cursor()
     cur.execute("SELECT COALESCE(has_dynamax_band, 0) FROM users WHERE user_id = ?", (user.id,))
     row  = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     owned = row and row[0]
     if owned:
@@ -28292,7 +28292,7 @@ async def _mega_stone_cmd_handler(update: Update, context: ContextTypes.DEFAULT_
     entry = MEGA_STONE_COMMANDS.get(full_cmd)
     if not entry:
         # Last resort: DB lookup for any stone in inventory
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cur = conn.cursor()
         cur.execute(
             "SELECT stone_name, quantity FROM user_stones "
@@ -28300,7 +28300,7 @@ async def _mega_stone_cmd_handler(update: Update, context: ContextTypes.DEFAULT_
             (user.id, full_cmd)
         )
         db_row = cur.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         if db_row and db_row[1] > 0:
             stone_name = db_row[0]
             caption = (
@@ -28321,14 +28321,14 @@ async def _mega_stone_cmd_handler(update: Update, context: ContextTypes.DEFAULT_
     stone_name, poke_name, mega_name = entry
 
     # ── Inventory lookup ───────────────────────────────────────────────────────
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur = conn.cursor()
     cur.execute(
         "SELECT quantity FROM user_stones WHERE user_id = ? AND stone_name = ?",
         (user.id, stone_name)
     )
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     amount = row[0] if row else 0
     if amount > 0:
@@ -28382,14 +28382,14 @@ async def _special_item_cmd_handler(update: Update, context: ContextTypes.DEFAUL
     poke_name, mega_name, description = item_info
 
     # ── Inventory lookup — check user_stones ──────────────────────────────────
-    conn = sqlite3.connect("trainers.db")
+    conn = get_db()
     cur = conn.cursor()
     cur.execute(
         "SELECT quantity FROM user_stones WHERE user_id = ? AND stone_name = ?",
         (user.id, item_name)
     )
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     amount = row[0] if row else 0
     if amount > 0:
@@ -28544,14 +28544,14 @@ async def _migrate_invalid_moves() -> None:
     that ends up with fewer than 4 valid moves after this initial sweep.
     """
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = get_db()
         cur  = conn.cursor()
         cur.execute(
             "SELECT id, pokemon_id, pokemon_name, level, moves "
             "FROM user_pokemon WHERE moves IS NOT NULL AND moves != '[]' AND moves != 'null'"
         )
         rows = cur.fetchall()
-        conn.close()
+        pass  # connection reused (persistent)
     except Exception as e:
         logger.error(f"[MIGRATE_MOVES] DB read error: {e}")
         return
@@ -28578,7 +28578,7 @@ async def _migrate_invalid_moves() -> None:
             if len(cleaned) == len(moves):
                 continue  # nothing to fix for this Pokémon
 
-            conn = sqlite3.connect("trainers.db")
+            conn = get_db()
             cur  = conn.cursor()
             if cleaned:
                 # Pokémon still has some valid moves — persist the cleaned list.
@@ -28603,7 +28603,7 @@ async def _migrate_invalid_moves() -> None:
                     f"(id={pkmn_id}): {moves} → will recompute on next access"
                 )
             conn.commit()
-            conn.close()
+            pass  # connection reused (persistent)
         except Exception as e:
             logger.error(
                 f"[MIGRATE_MOVES] Error processing pokemon id={pkmn_id} "
@@ -28650,6 +28650,37 @@ async def _migrate_invalid_moves() -> None:
 # ═══════════════════════════════════════════════════════════════════════════
 
 DB_PATH = "trainers.db"
+
+# ── Persistent SQLite connections (WAL mode for concurrency + speed) ────────
+import threading as _threading
+
+_db_local  = _threading.local()   # thread-local for trainers.db
+_cache_local = _threading.local() # thread-local for pokeapi_cache.db
+
+def get_db() -> "sqlite3.Connection":
+    """Return a persistent, WAL-mode trainers.db connection for this thread."""
+    conn = getattr(_db_local, "conn", None)
+    if conn is None:
+        conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA cache_size=-32000")   # 32 MB page cache
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.row_factory = sqlite3.Row
+        _db_local.conn = conn
+    return conn
+
+def get_cache_db() -> "sqlite3.Connection":
+    """Return a persistent, WAL-mode pokeapi_cache.db connection for this thread."""
+    conn = getattr(_cache_local, "conn", None)
+    if conn is None:
+        conn = sqlite3.connect(POKEAPI_CACHE_DB_PATH, check_same_thread=False)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA cache_size=-8000")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        _cache_local.conn = conn
+    return conn
 
 # ═══════════════════════════════════════════════════════════════════════════
 # ═══════════════════════════ TM DATA (embedded) ═══════════════════════════
@@ -28861,7 +28892,7 @@ def init_tm_system_db() -> None:
                 "ON weekly_tm_purchases(user_id, week_number)")
 
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -29043,7 +29074,7 @@ def get_purchased_this_week(user_id: int, week_key: str | None = None) -> set:
         (user_id, week_key),
     )
     rows = cur.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
     return {r[0] for r in rows}
 
 
@@ -29067,7 +29098,7 @@ def _get_nova_rupee(user_id: int) -> int | None:
     cur = conn.cursor()
     cur.execute("SELECT nova_rupee FROM users WHERE user_id = ?", (user_id,))
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         return None
     return row[0] or 0
@@ -29153,7 +29184,7 @@ def _grant_tm(user_id: int, tm_number: int, qty: int = 1) -> None:
         (user_id, tm_number, entry["move"], qty),
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 def _consume_tm(user_id: int, tm_number: int) -> bool:
@@ -29164,7 +29195,7 @@ def _consume_tm(user_id: int, tm_number: int) -> bool:
     cur.execute("SELECT quantity FROM user_tms WHERE user_id = ? AND tm_number = ?", (user_id, tm_number))
     row = cur.fetchone()
     if not row or row[0] <= 0:
-        conn.close()
+        pass  # connection reused (persistent)
         return False
     new_qty = row[0] - 1
     if new_qty <= 0:
@@ -29175,7 +29206,7 @@ def _consume_tm(user_id: int, tm_number: int) -> bool:
             (new_qty, user_id, tm_number),
         )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     return True
 
 
@@ -29184,7 +29215,7 @@ def _get_tm_quantity(user_id: int, tm_number: int) -> int:
     cur = conn.cursor()
     cur.execute("SELECT quantity FROM user_tms WHERE user_id = ? AND tm_number = ?", (user_id, tm_number))
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     return row[0] if row else 0
 
 
@@ -29303,7 +29334,7 @@ async def novamart_store_callback(update: Update, context: ContextTypes.DEFAULT_
             (price, user.id, price),
         )
         if cur.rowcount == 0:
-            conn.close()
+            pass  # connection reused (persistent)
             await query.answer("❌ You don't have enough NovaRupees.", show_alert=True)
             return
         try:
@@ -29315,7 +29346,7 @@ async def novamart_store_callback(update: Update, context: ContextTypes.DEFAULT_
             # Already purchased (race) — refund and bail.
             cur.execute("UPDATE users SET nova_rupee = nova_rupee + ? WHERE user_id = ?", (price, user.id))
             conn.commit()
-            conn.close()
+            pass  # connection reused (persistent)
             await query.answer("❌ You've already purchased this TM this week.", show_alert=True)
             return
         cur.execute(
@@ -29324,7 +29355,7 @@ async def novamart_store_callback(update: Update, context: ContextTypes.DEFAULT_
             (user.id, tm_number, entry["move"]),
         )
         conn.commit()
-        conn.close()
+        pass  # connection reused (persistent)
 
         text, keyboard = build_store_text_and_keyboard(user.id)
         try:
@@ -29475,7 +29506,7 @@ def _owned_pokemon_rows(user_id: int) -> list[tuple]:
         (user_id,),
     )
     rows = cur.fetchall()
-    conn.close()
+    pass  # connection reused (persistent)
     return rows
 
 
@@ -29721,7 +29752,7 @@ async def tm_pick_pokemon_callback(update: Update, context: ContextTypes.DEFAULT
         (pokemon_db_id, user.id),
     )
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
 
     if not row:
         await query.answer("❌ Pokémon not found.", show_alert=True)
@@ -29853,7 +29884,7 @@ def _finish_teach(pending_id: str, slot_idx: int | None) -> str:
     live_moves: list = json.loads(row[0]) if row and row[0] else []
 
     if p["move_slug"] in live_moves:
-        conn.close()
+        pass  # connection reused (persistent)
         return f"❌ {p['pokemon_name'].title()} already knows {p['move_name']}!"
 
     if slot_idx is None:
@@ -29866,7 +29897,7 @@ def _finish_teach(pending_id: str, slot_idx: int | None) -> str:
 
     cur.execute("UPDATE user_pokemon SET moves = ? WHERE id = ?", (json.dumps(live_moves), p["pokemon_db_id"]))
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     consumed = _consume_tm(p["user_id"], p["tm_number"])
     if not consumed:
@@ -30086,7 +30117,7 @@ def _captcha_get_state(user_id: int) -> dict:
         (user_id,)
     )
     row = cur.fetchone()
-    conn.close()
+    pass  # connection reused (persistent)
     if not row:
         return {
             "hunt_count": 0, "target": 0, "active": False, "correct_slot": 0,
@@ -30126,7 +30157,7 @@ def _captcha_set_state(user_id: int, **fields) -> None:
     cur = conn.cursor()
     cur.execute(f"UPDATE users SET {', '.join(sets)} WHERE user_id = ?", vals)
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 def _captcha_new_target() -> int:
@@ -30151,12 +30182,12 @@ def _captcha_get_enabled() -> bool:
     try:
         cur.execute("SELECT value FROM bot_settings WHERE key = 'captcha_enabled'")
         row = cur.fetchone()
-        conn.close()
+        pass  # connection reused (persistent)
         if row is None:
             return True
         return row[0] == '1'
     except Exception:
-        conn.close()
+        pass  # connection reused (persistent)
         return True
 
 
@@ -30169,7 +30200,7 @@ def _captcha_set_enabled(enabled: bool) -> None:
         ('1' if enabled else '0',)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
 
 async def _captcha_build_composite(reference_id: int, candidate_ids: list) -> "bytes | None":
@@ -30507,7 +30538,7 @@ async def _captcha_succeed(user_id: int) -> None:
         (CAPTCHA_SUCCESS_COINS, CAPTCHA_SUCCESS_POKEBALLS, user_id)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
     _captcha_set_state(
         user_id, active=False, correct_slot=0, attempts_left=0,
         started_at=0, chat_id=0, message_id=0,
@@ -30526,7 +30557,7 @@ async def _captcha_fail_and_ban(user_id: int, bot, reason: str) -> None:
     cur.execute("SELECT trainer_name FROM users WHERE user_id = ?", (user_id,))
     row = cur.fetchone()
     trainer_name = row[0] if row and row[0] else None
-    conn.close()
+    pass  # connection reused (persistent)
 
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     conn = _captcha_db()
@@ -30544,7 +30575,7 @@ async def _captcha_fail_and_ban(user_id: int, bot, reason: str) -> None:
         (CAPTCHA_BAN_BONUS_NOVA_RUPEE, CAPTCHA_BAN_BONUS_ULTRABALLS, user_id)
     )
     conn.commit()
-    conn.close()
+    pass  # connection reused (persistent)
 
     _captcha_set_state(
         user_id, active=False, correct_slot=0, attempts_left=0,
@@ -30704,14 +30735,14 @@ async def captcha_timeout_task(application: Application) -> None:
         await asyncio.sleep(20)
         try:
             now = int(time.time())
-            conn = sqlite3.connect("trainers.db")
+            conn = get_db()
             cur = conn.cursor()
             cur.execute(
                 "SELECT user_id, captcha_started_at, captcha_chat_id, captcha_message_id "
                 "FROM users WHERE captcha_active = 1 AND captcha_started_at > 0"
             )
             rows = cur.fetchall()
-            conn.close()
+            pass  # connection reused (persistent)
             for user_id, started_at, chat_id, message_id in rows:
                 if now - (started_at or 0) < CAPTCHA_TIMEOUT_SECONDS:
                     continue
