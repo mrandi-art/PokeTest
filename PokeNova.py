@@ -9766,16 +9766,18 @@ def format_stats_ivsevs(p_data):
     tot_iv = sum(ivs.values())
     tot_ev = sum(evs.values())
     return (
-        f"<b>Score</b>         IV | EV\n"
-        f"───────────────────\n"
-        f"<b>HP</b>         {ivs['hp']:>2} | {evs['hp']}\n"
-        f"<b>Attack</b>    {ivs['attack']:>2} | {evs['attack']}\n"
-        f"<b>Defense</b>   {ivs['defense']:>2} | {evs['defense']}\n"
-        f"<b>Sp. Atk</b>   {ivs['special-attack']:>2} | {evs['special-attack']}\n"
-        f"<b>Sp. Def</b>   {ivs['special-defense']:>2} | {evs['special-defense']}\n"
-        f"<b>Speed</b>     {ivs['speed']:>2} | {evs['speed']}\n"
-        f"───────────────────\n"
-        f"<b>Total</b>   IV {tot_iv:>3} | EV {tot_ev}"
+        f"<code>"
+        f"Stat        IV  EV\n"
+        f"──────────────────\n"
+        f"HP          {ivs['hp']:>2}  {evs['hp']:<3}\n"
+        f"Attack      {ivs['attack']:>2}  {evs['attack']:<3}\n"
+        f"Defense     {ivs['defense']:>2}  {evs['defense']:<3}\n"
+        f"Sp. Atk     {ivs['special-attack']:>2}  {evs['special-attack']:<3}\n"
+        f"Sp. Def     {ivs['special-defense']:>2}  {evs['special-defense']:<3}\n"
+        f"Speed       {ivs['speed']:>2}  {evs['speed']:<3}\n"
+        f"──────────────────\n"
+        f"Total    {tot_iv:>3} IV  {tot_ev} EV"
+        f"</code>"
     )
 def format_stats_stats(p_data):
     """STATS PAGE — page 3 of the 4-page /stats UI."""
