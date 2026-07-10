@@ -731,7 +731,7 @@ def _pokeapi_cache_find_urls(query: str) -> list[str]:
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Replace with your actual bot token
-BOT_TOKEN = "8890280942:AAHiBm29OW0MwWSk5cZMPugB_a90MywWJpY"
+BOT_TOKEN = "8296655042:AAFXxgj5mtv3PLg9ztsjsrQZoYGXfAYt8ME"
 
 # Admin IDs
 ADMIN_IDS = [7124832846, 7753964339, 1299932165]
