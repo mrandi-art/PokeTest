@@ -8659,7 +8659,7 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     if ball_type == "regular":
         if pb <= 0: return await query.answer("No Regular Balls left!", show_alert=True)
         increment_user(user.id, pokeballs=-1)
-        bonus = 1.0; ball_name = "Pokéball"
+        bonus = 1.0; ball_name = "Regular Ball"
     elif ball_type == "great":
         if gb <= 0: return await query.answer("No Great Balls left!", show_alert=True)
         increment_user(user.id, greatballs=-1)
@@ -8684,7 +8684,9 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         if db <= 0: return await query.answer("No Dusk Balls left!", show_alert=True)
         increment_user(user.id, duskballs=-1)
         ist = timezone(timedelta(hours=5, minutes=30)); now_ist = datetime.now(ist)
-        bonus = 3.5 if (now_ist.hour >= 18 or now_ist.hour < 6) else 1.0; ball_name = "Dusk Ball"
+        _now_hm = (now_ist.hour, now_ist.minute)
+        is_night = _now_hm >= (18, 30) or _now_hm < (6, 30)
+        bonus = 4.0 if is_night else 1.0; ball_name = "Dusk Ball"
     elif ball_type == "quick":
         if qkb <= 0: return await query.answer("No Quick Balls left!", show_alert=True)
         increment_user(user.id, quickballs=-1)
@@ -15402,7 +15404,8 @@ async def safari_throw_ball_callback(update: Update, context: ContextTypes.DEFAU
     async def _edit_caption(text: str) -> None:
         await query.edit_message_caption(caption=text, parse_mode="HTML")
 
-    anim_text = await _play_shake_animation(_edit_caption, "You threw a Safari Ball!", shakes)
+    _safari_ball_header = "You threw a Safari Ball!"
+    anim_text = await _play_shake_animation(_edit_caption, _safari_ball_header, shakes)
     # ── end animation ────────────────────────────────────────────────────────
 
     if caught:
@@ -15464,7 +15467,7 @@ async def safari_throw_ball_callback(update: Update, context: ContextTypes.DEFAU
         context.user_data['safari_in_action_menu'] = False
         context.user_data.pop('safari_current_encounter_id', None)
         await query.edit_message_caption(
-            caption=f"{anim_text}\n\n<b>{enc['name']} got angry and fled!</b>",
+            caption=f"{_safari_ball_header}\n\n<b>{enc['name']} got angry and fled!</b>",
             parse_mode="HTML"
         )
         await _check_safari_limits(user.id, context, query)
