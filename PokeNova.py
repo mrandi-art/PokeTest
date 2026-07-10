@@ -4064,6 +4064,86 @@ def normalize_pokemon_name(name: str) -> str:
     return name.strip().lower().replace(" ", "-")
 
 
+# ── Species → default-variety resolution for evolutions with form splits ────
+#
+# Bug this fixes: PokeAPI's evolution-chain nodes only ever give the bare
+# SPECIES name (species["name"]). For most Pokémon that name is also the
+# exact slug of the one and only Pokémon resource, so using it directly as
+# both pokemon_id and the /pokemon/{slug} lookup key works fine. But species
+# with multiple varieties — Kubfu evolving into Urshifu is the reported case,
+# but the same shape applies to Wormadam (Plant/Sandy/Trash), Basculin
+# (Red-Striped/Blue-Striped), Meowstic, Indeedee, Oinkologne,
+# Zygarde (many forms), Toxtricity (Amped/Low-Key), etc. — have a bare
+# species name ("urshifu") that is NOT itself a valid/complete /pokemon/
+# resource; only the specific variety slugs are ("urshifu-single-strike",
+# "urshifu-rapid-strike"). Storing the bare species name as pokemon_id meant
+# every later PokeAPI lookup keyed off it (sprites, /stats, battle stats)
+# 404'd, since "urshifu" the pokemon-species has no matching default
+# /pokemon/urshifu that actually returns stats the way /stats expects — and
+# any command trying to fetch it (e.g. /stats urshifu) found nothing.
+#
+# The fix: after resolving the evolution target's species name, fetch that
+# species and pull its actual default variety (species["varieties"], the
+# entry with is_default == True) to get the real, fetchable Pokémon slug.
+# For single-variety species this is a no-op (the default variety's name
+# equals the species name, byte for byte) so nothing changes for the
+# overwhelming majority of Pokémon — this only changes behavior for the
+# species that actually have multiple varieties.
+async def _resolve_default_variety_slug(species_name: str) -> str:
+    """Given a bare PokéAPI species name (as returned by an evolution-chain
+    node), return the slug of that species' default variety — the actual
+    fetchable /pokemon/{slug} resource. Falls back to the species name
+    unchanged if species data can't be fetched or has no varieties info, so
+    this never makes things worse than the old behavior."""
+    try:
+        species_lookup = normalize_pokemon_name(species_name)
+        species_data = await _cached_pokeapi_get(
+            f"https://pokeapi.co/api/v2/pokemon-species/{species_lookup}"
+        )
+        if not species_data:
+            return species_name
+        varieties = species_data.get("varieties") or []
+        for variety in varieties:
+            if variety.get("is_default"):
+                variety_name = variety.get("pokemon", {}).get("name")
+                if variety_name:
+                    return variety_name
+        # No explicit default flagged (shouldn't normally happen) — if
+        # there's exactly one variety, use it; otherwise keep the species
+        # name so behavior degrades to exactly what it was before this fix.
+        if len(varieties) == 1:
+            variety_name = varieties[0].get("pokemon", {}).get("name")
+            if variety_name:
+                return variety_name
+        return species_name
+    except Exception as e:
+        logger.error(f"[Evolution] Failed to resolve default variety for species '{species_name}': {e}")
+        return species_name
+
+
+# ── Species whose evolution is a genuine in-game PLAYER CHOICE between two
+# (or more) named varieties, rather than PokeAPI's single "default" variety.
+#
+# Kubfu is the reported case: in the games, the trainer picks the Tower of
+# Darkness (→ Urshifu Single Strike Style) or the Tower of Waters (→ Urshifu
+# Rapid Strike Style) — there's no single "correct" default the bot should
+# silently pick, unlike e.g. Wormadam/Basculin/Toxtricity where the specific
+# variety is already determined by something else (cloak/held item/game
+# version) rather than a deliberate trainer decision at the moment of
+# evolving. For species listed here, /evolve shows a button prompt instead
+# of auto-resolving to the PokeAPI-flagged default variety.
+#
+# Keyed by species slug (the bare name PokeAPI's evolution-chain node gives),
+# value is a list of (display_label, pokemon_variety_slug) choices offered to
+# the trainer, in the order they should appear as buttons.
+EVOLUTION_FORM_CHOICES: dict[str, list[tuple[str, str]]] = {
+    "urshifu": [
+        ("Single Strike Style", "urshifu-single-strike"),
+        ("Rapid Strike Style", "urshifu-rapid-strike"),
+    ],
+}
+
+
 async def evolve(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Command to evolve a Pokémon if requirements are met."""
     user = update.effective_user
@@ -4625,6 +4705,55 @@ async def _execute_candy(query_or_msg, context, user_id: int, pkmn_db_id: int) -
     await send_text(text, reply_markup=InlineKeyboardMarkup([buttons]))
 
 
+async def _apply_evolution(
+    query_or_msg, context, is_callback: bool, send_text,
+    pkmn_db_id: int, pkmn_name: str, is_shiny: bool,
+    new_api_id: str, dex_number,
+) -> None:
+    """Persists an evolution to `user_pokemon` and sends the evolved-into
+    announcement. Shared by the normal single-outcome evolve path and the
+    Kubfu-style form-choice callback so both go through the same DB write /
+    message logic.
+
+    `new_api_id` must already be the correct, directly-fetchable PokéAPI
+    slug for the evolved Pokémon (e.g. "urshifu-single-strike", NOT a bare
+    multi-variety species name like "urshifu") — see
+    _resolve_default_variety_slug / EVOLUTION_FORM_CHOICES. Storing anything
+    else here reproduces the /stats-can't-find-it bug this exists to fix."""
+    new_display_name = new_api_id.replace("-", " ").title()
+
+    conn = sqlite3.connect("trainers.db")
+    cursor = conn.cursor()
+    cursor.execute("UPDATE user_pokemon SET pokemon_id = ?, pokemon_name = ? WHERE id = ?",
+                   (new_api_id, new_display_name, pkmn_db_id))
+    conn.commit()
+    conn.close()
+
+    if dex_number:
+        if is_shiny:
+            sprite_url = shiny_sprite_url(dex_number)
+        else:
+            sprite_url = f"https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/{dex_number}.png"
+    else:
+        sprite_url = f"https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/{new_api_id}.png"
+
+    old_display = display_name_with_shiny(pkmn_name, is_shiny)
+    new_display = display_name_with_shiny(new_display_name, is_shiny)
+
+    if is_callback:
+        await query_or_msg.message.delete()
+        await context.bot.send_photo(
+            chat_id=query_or_msg.message.chat_id,
+            photo=sprite_url,
+            caption=f"💫 {old_display} evolved into {new_display}!"
+        )
+    else:
+        await query_or_msg.message.reply_photo(
+            photo=sprite_url,
+            caption=f"💫 {old_display} evolved into {new_display}!"
+        )
+
+
 async def _execute_evolve(query_or_msg, context, user_id: int, pkmn_db_id: int) -> None:
     """Core evolve logic after a pokemon has been resolved."""
     is_callback = hasattr(query_or_msg, "edit_message_text")
@@ -4710,48 +4839,115 @@ async def _execute_evolve(query_or_msg, context, user_id: int, pkmn_db_id: int) 
             await send_text(f"❌ {pkmn_name} needs to reach Lv. {min_level} to evolve.")
             return
 
-        new_api_id = next_name.lower()
-        new_display_name = new_api_id.replace("-", " ").title()
         species_url_parts = next_evo["species"]["url"].rstrip("/").split("/")
         try:
             dex_number = int(species_url_parts[-1])
         except (ValueError, IndexError):
             dex_number = None
 
-        conn = sqlite3.connect("trainers.db")
-        cursor = conn.cursor()
-        cursor.execute("UPDATE user_pokemon SET pokemon_id = ?, pokemon_name = ? WHERE id = ?",
-                       (new_api_id, new_display_name, pkmn_db_id))
-        conn.commit()
-        conn.close()
-
-        if dex_number:
-            if is_shiny:
-                sprite_url = shiny_sprite_url(dex_number)
-            else:
-                sprite_url = f"https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/{dex_number}.png"
-        else:
-            sprite_url = f"https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/{new_api_id}.png"
-
-        old_display = display_name_with_shiny(pkmn_name, is_shiny)
-        new_display = display_name_with_shiny(new_display_name, is_shiny)
-
-        if is_callback:
-            await query_or_msg.message.delete()
-            await context.bot.send_photo(
-                chat_id=query_or_msg.message.chat_id,
-                photo=sprite_url,
-                caption=f"💫 {old_display} evolved into {new_display}!"
+        # ── Form-choice species (e.g. Kubfu → Urshifu Single/Rapid Strike) ──
+        # Genuine in-game player decision between named varieties, not a
+        # single PokeAPI "default" the bot should silently pick. Show a
+        # button prompt; the actual DB write happens in
+        # evolve_form_choice_callback once the trainer picks one.
+        species_key = next_name.lower().replace(" ", "-")
+        form_choices = EVOLUTION_FORM_CHOICES.get(species_key)
+        if form_choices:
+            buttons = [
+                [InlineKeyboardButton(label, callback_data=f"evoform_{pkmn_db_id}_{variety_slug}")]
+                for label, variety_slug in form_choices
+            ]
+            await send_text(
+                f"🌟 {pkmn_name} is ready to evolve! Choose its path:",
+                reply_markup=InlineKeyboardMarkup(buttons),
             )
-        else:
-            await query_or_msg.message.reply_photo(
-                photo=sprite_url,
-                caption=f"💫 {old_display} evolved into {new_display}!"
-            )
+            return
+
+        # ── Normal single-outcome evolution ──────────────────────────────────
+        # Resolve the bare species name to its actual fetchable default-variety
+        # slug (a no-op for the overwhelming majority of species, where the
+        # default variety's name equals the species name) before persisting
+        # it as pokemon_id, so later lookups (/stats, sprites, battle stats)
+        # key off a slug that genuinely resolves on PokeAPI.
+        new_api_id = await _resolve_default_variety_slug(next_name)
+
+        await _apply_evolution(
+            query_or_msg, context, is_callback, send_text,
+            pkmn_db_id, pkmn_name, is_shiny, new_api_id, dex_number,
+        )
     except Exception as e:
         logger.error(f"Evolution error (_execute_evolve): {e}")
         try:
             await send_text("❌ Failed to process evolution.")
+        except Exception:
+            pass
+
+
+async def evolve_form_choice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handles a tap on one of the Kubfu-style evolution-form-choice buttons
+    (callback_data format: evoform_{pkmn_db_id}_{variety_slug}).
+
+    Re-checks ownership/camp status haven't changed since the prompt was
+    shown (mirrors the safety checks _execute_evolve already does) before
+    applying the evolution via _apply_evolution, so a stale button tap can't
+    silently corrupt state."""
+    query = update.callback_query
+    user = query.from_user
+    parts = (query.data or "").split("_", 2)
+    if len(parts) != 3:
+        await query.answer("Invalid selection.", show_alert=True)
+        return
+    try:
+        pkmn_db_id = int(parts[1])
+    except ValueError:
+        await query.answer("Invalid selection.", show_alert=True)
+        return
+    variety_slug = parts[2]
+
+    await query.answer()
+
+    conn = sqlite3.connect("trainers.db")
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, pokemon_id, pokemon_name, level, COALESCE(shiny, 0) FROM user_pokemon WHERE id = ? AND user_id = ?",
+        (pkmn_db_id, user.id),
+    )
+    row = cursor.fetchone()
+    conn.close()
+
+    if not row:
+        await query.edit_message_text("❌ Pokémon not found.")
+        return
+    if is_pokemon_in_camp(pkmn_db_id):
+        await query.edit_message_text("❌ This Pokémon is in The Camp.")
+        return
+
+    pkmn_db_id, pkmn_api_id, pkmn_name, current_lvl, is_shiny_int = row
+    is_shiny = bool(is_shiny_int)
+
+    try:
+        # Fetch the chosen variety's own /pokemon/{slug} resource just to
+        # read its species dex id, so the sprite matches the species
+        # artwork regardless of which variety was picked (Urshifu's two
+        # forms share species id 892).
+        variety_data = await _cached_pokeapi_get(f"https://pokeapi.co/api/v2/pokemon/{variety_slug}")
+        dex_number = None
+        if variety_data:
+            species_url = variety_data.get("species", {}).get("url", "")
+            species_url_parts = species_url.rstrip("/").split("/")
+            try:
+                dex_number = int(species_url_parts[-1])
+            except (ValueError, IndexError):
+                dex_number = None
+
+        await _apply_evolution(
+            query, context, True, query.edit_message_text,
+            pkmn_db_id, pkmn_name, is_shiny, variety_slug, dex_number,
+        )
+    except Exception as e:
+        logger.error(f"Evolution error (evolve_form_choice_callback): {e}")
+        try:
+            await query.edit_message_text("❌ Failed to process evolution.")
         except Exception:
             pass
 
@@ -30180,6 +30376,37 @@ CAPTCHA_ATTEMPTS_BAN_TEXT = (
 
 _CAPTCHA_ID_POOL_CACHE: list[int] | None = None
 
+# ── Per-user lock guarding the "read hunt-count state → decide to trigger →
+# mark active" sequence in _captcha_register_hunt.
+#
+# Bug this fixes: /hunt (normal wild encounters) and the Safari /hunt branch
+# both call _captcha_register_hunt independently, and _captcha_start used to
+# only write active=1 to the DB AFTER building the composite image (a slow,
+# multi-await sprite-download loop). That left a window where two calls
+# landing close together (normal hunt + Safari hunt, or a fast double /hunt)
+# would BOTH see active=0, and BOTH start their own CAPTCHA — one usually
+# finishing with an image, the other landing on the text-only fallback
+# (whichever composite build lost the race or failed). Each _captcha_start
+# call's final _captcha_set_state(...) write clobbers the other's
+# correct_slot/started_at/message_id, so solving the FIRST captcha shown was
+# checked against the SECOND captcha's correct_slot (wrong answer burned) and
+# the SECOND captcha's started_at could already be stale by the time it was
+# answered, tripping the timeout ban path almost immediately.
+#
+# A per-user asyncio.Lock makes "check active -> mark active" one atomic
+# section, so only one of two near-simultaneous calls can ever pass the
+# active check and start a CAPTCHA; the other sees active=1 and bails out,
+# exactly as intended.
+_CAPTCHA_TRIGGER_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _captcha_trigger_lock(user_id: int) -> asyncio.Lock:
+    lock = _CAPTCHA_TRIGGER_LOCKS.get(user_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _CAPTCHA_TRIGGER_LOCKS[user_id] = lock
+    return lock
+
 
 def _captcha_id_pool() -> list[int]:
     """Flatten every known-valid dex ID from REGION_DEX (common + legendary +
@@ -30493,23 +30720,44 @@ async def _captcha_register_hunt(user_id: int, context: ContextTypes.DEFAULT_TYP
         logger.info(f"[CAPTCHA] Hunt skipped (admin exempt) | user={user_id}")
         return
     try:
-        state = _captcha_get_state(user_id)
-        if state["active"]:
-            logger.info(f"[CAPTCHA] Hunt skipped (verification already active) | user={user_id}")
-            return  # already mid-verification; don't keep counting
-        target = state["target"] or _captcha_new_target()
-        new_count = state["hunt_count"] + 1
-        if new_count >= target:
-            _captcha_set_state(user_id, hunt_count=0, target=_captcha_new_target())
-            logger.info(
-                f"[CAPTCHA] Triggering CAPTCHA | user={user_id} count={new_count} target={target}"
-            )
+        # Hold the per-user lock across the whole "check active -> decide to
+        # trigger -> mark active" sequence so two near-simultaneous callers
+        # (e.g. normal /hunt and the Safari /hunt branch firing back-to-back)
+        # can't both read active=0 and both start their own CAPTCHA. Whichever
+        # call gets the lock first either bumps the counter or flips
+        # active=1 *before* releasing it; the second caller then sees the
+        # up-to-date state and safely no-ops instead of racing.
+        async with _captcha_trigger_lock(user_id):
+            state = _captcha_get_state(user_id)
+            if state["active"]:
+                logger.info(f"[CAPTCHA] Hunt skipped (verification already active) | user={user_id}")
+                return  # already mid-verification; don't keep counting
+            target = state["target"] or _captcha_new_target()
+            new_count = state["hunt_count"] + 1
+            if new_count >= target:
+                # Mark active=1 immediately, still inside the lock and before
+                # any image-building/network work happens in _captcha_start.
+                # This is what a second concurrent caller will see, so it
+                # must land before we release the lock below.
+                _captcha_set_state(
+                    user_id, hunt_count=0, target=_captcha_new_target(), active=True
+                )
+                logger.info(
+                    f"[CAPTCHA] Triggering CAPTCHA | user={user_id} count={new_count} target={target}"
+                )
+                should_start = True
+            else:
+                _captcha_set_state(user_id, hunt_count=new_count, target=target)
+                logger.info(
+                    f"[CAPTCHA] Hunt registered | user={user_id} count={new_count} target={target}"
+                )
+                should_start = False
+        # _captcha_start does the slow sprite-download/composite work below —
+        # deliberately run it OUTSIDE the lock (active is already persisted
+        # as 1 above) so one trainer's slow image build can't block the lock
+        # for anyone else.
+        if should_start:
             await _captcha_start(user_id, context, chat_id)
-        else:
-            _captcha_set_state(user_id, hunt_count=new_count, target=target)
-            logger.info(
-                f"[CAPTCHA] Hunt registered | user={user_id} count={new_count} target={target}"
-            )
     except Exception:
         # Without this log, a failure here (e.g. a momentarily locked
         # trainers.db) would propagate silently past this function with no
@@ -30949,6 +31197,7 @@ def main() -> None:
     application.add_handler(CallbackQueryHandler(release_callback, pattern="^release_"))
     application.add_handler(CallbackQueryHandler(ml_callback, pattern="^ml"))
     application.add_handler(CallbackQueryHandler(candy_use_callback, pattern="^candy_use_"))
+    application.add_handler(CallbackQueryHandler(evolve_form_choice_callback, pattern="^evoform_"))
     application.add_handler(CommandHandler("open", open_menu))
     application.add_handler(CommandHandler("close", close_menu))
     application.add_handler(CommandHandler("dbreset", dbreset))
