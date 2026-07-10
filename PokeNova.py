@@ -8573,27 +8573,30 @@ def calculate_catch_result(max_hp: int, cur_hp: int, species_catch_rate: int, ba
     return caught, shakes, a
 
 
-async def _play_shake_animation(query, header_text: str, shakes: int) -> str:
-    """Progressively reveals ⭐ shake lines, one real successful shake at a time.
+async def _play_shake_animation(edit_fn, header_text: str, shakes: int) -> str:
+    """Grows a single ⭐ line by one star per real successful shake check,
+    editing the same message in place — never stacking multiple lines.
 
-    Games only ever show a maximum of 3 visible shakes (the 4th check is the
-    silent "lock-in" check), so the display is capped at 3 lines even on a
-    guaranteed catch. Every line shown corresponds to an actual successful
-    shake check — nothing is pre-rendered or faked.
+    Games only ever show a maximum of 3 visible shakes (the 4th check, if
+    reached, is the silent "lock-in" check), so the display is capped at 3
+    stars even on a guaranteed catch. Every star shown corresponds to an
+    actual successful shake check that already happened — nothing here is
+    pre-rendered or faked, this only controls how the real result is revealed.
 
-    Returns the final text left on the message so the caller can append the
-    outcome (Gotcha! / broke free) beneath it.
+    `edit_fn` is an async callable(text) -> None that performs the actual
+    Telegram edit (message text or photo caption, depending on the caller).
+
+    Returns the final text left on the message (header + final star line) so
+    the caller can append the outcome (Gotcha! / broke free) beneath it.
     """
     displayed_shakes = max(0, min(shakes, 3))
     text = header_text
-    await query.edit_message_text(text)
+    await edit_fn(text)
 
-    star_lines = []
     for i in range(1, displayed_shakes + 1):
         await asyncio.sleep(1.2)
-        star_lines.append("⭐" * i)
-        text = header_text + "\n\n" + "\n".join(star_lines)
-        await query.edit_message_text(text)
+        text = f"{header_text}\n{'⭐' * i}"
+        await edit_fn(text)
 
     await asyncio.sleep(1.2)
     return text
@@ -8771,8 +8774,11 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         state["wild_info"].get("name"), species_catch_rate, ball_name, bonus, cur_hp, max_hp, a, shakes, caught,
     )
 
-    # Animation — every ⭐ line corresponds to a real successful shake check.
-    anim_text = await _play_shake_animation(query, f"You threw a {ball_name}!", shakes)
+    # Animation — every ⭐ shown corresponds to a real successful shake check.
+    async def _edit_text(text: str) -> None:
+        await query.edit_message_text(text)
+
+    anim_text = await _play_shake_animation(_edit_text, f"You threw a {ball_name}!", shakes)
 
     if caught:
         w = state["wild_info"]
@@ -8792,12 +8798,12 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         conn.close()
 
         caught_display = display_name_with_shiny(w['name'], wild_is_shiny)
-        success_text = f"{anim_text}\n\n🎉 Gotcha!\n{caught_display} was caught!"
+        success_text = f"{anim_text}\n\n🎉 Gotcha!\n<b>{caught_display}</b> was caught!"
         kbd = [
             [InlineKeyboardButton("View Stats", callback_data=f"stats_view_{new_pkmn_id}"),
              InlineKeyboardButton("Release", callback_data=f"release_ask_{new_pkmn_id}")]
         ]
-        await query.edit_message_text(success_text, reply_markup=InlineKeyboardMarkup(kbd))
+        await query.edit_message_text(success_text, reply_markup=InlineKeyboardMarkup(kbd), parse_mode="HTML")
         context.user_data['battle_state'] = None
         _clear_battle_lock(user.id)
         # ── Referral completion check (async, non-blocking) ───────────────────
@@ -9281,17 +9287,18 @@ async def master_ball_yes_callback(update: Update, context: ContextTypes.DEFAULT
     new_pkmn_id = cursor.lastrowid
     conn.commit()
 
-    # A Master Ball's catch rate is effectively infinite, so all 4 shake
-    # checks are automatic successes — still rendered as a real animation.
-    anim_text = await _play_shake_animation(query, "You threw a Master Ball!", 4)
+    # A Master Ball's catch is guaranteed — no suspense needed, so the
+    # result is shown directly in a single edit instead of a progressive
+    # shake-by-shake animation.
+    anim_text = f"You threw a Master Ball!\n⭐⭐⭐"
 
     caught_display = display_name_with_shiny(w['name'], wild_is_shiny)
-    success_text = f"{anim_text}\n\n🎉 Gotcha!\n{caught_display} was caught!"
+    success_text = f"{anim_text}\n\n🎉 Gotcha!\n<b>{caught_display}</b> was caught!"
     kbd = [
         [InlineKeyboardButton("View Stats", callback_data=f"stats_view_{new_pkmn_id}"),
          InlineKeyboardButton("Release", callback_data=f"release_ask_{new_pkmn_id}")]
     ]
-    await query.edit_message_text(success_text, reply_markup=InlineKeyboardMarkup(kbd))
+    await query.edit_message_text(success_text, reply_markup=InlineKeyboardMarkup(kbd), parse_mode="HTML")
     context.user_data['battle_state'] = None
     _clear_battle_lock(user.id)
     # ── Referral completion check ─────────────────────────────────────────────
@@ -15119,6 +15126,7 @@ async def _safari_hunt_encounter(user_id: int, region: str,
     sprite_url   = None
     pokemon_name = "Unknown"
     poke_numeric_id = pkmn_id
+    species_catch_rate = 45
 
     try:
         data = await _cached_pokeapi_get(f"https://pokeapi.co/api/v2/pokemon/{pkmn_id}")
@@ -15130,20 +15138,27 @@ async def _safari_hunt_encounter(user_id: int, region: str,
                 sprite_url = shiny_sprite_url(poke_numeric_id)
             else:
                 sprite_url = data["sprites"]["other"]["official-artwork"]["front_default"]
+
+            # Official species catch rate (PokéAPI "capture_rate"), same
+            # cached lookup the regular battle system uses.
+            s_data = await _cached_pokeapi_get(data["species"]["url"])
+            if s_data:
+                species_catch_rate = s_data.get("capture_rate", 45)
     except Exception as e:
         logger.error(f"Safari PokeAPI fetch failed: {e}")
 
     context.user_data['safari_encounter'] = {
-        "id":        str(pkmn_id),
-        "name":      pokemon_name,
-        "level":     level,
-        "rarity":    rarity,
+        "id":         str(pkmn_id),
+        "name":       pokemon_name,
+        "level":      level,
+        "rarity":     rarity,
         "sprite_url": sprite_url,
-        "rocks":     3,
-        "baits":     3,
-        "catch_mod": 0.0,
-        "flee_mod":  0.0,
-        "shiny":     is_shiny,
+        "rocks":      3,
+        "baits":      3,
+        "catch_mod":  0.0,
+        "flee_mod":   0.0,
+        "shiny":      is_shiny,
+        "catch_rate": species_catch_rate,
     }
     context.user_data['safari_hunt_count'] = hunt_count + 1
     # Persist updated hunt count immediately so restarts resume at correct position
@@ -15368,19 +15383,27 @@ async def safari_throw_ball_callback(update: Update, context: ContextTypes.DEFAU
     # Persist ball count immediately so restarts resume with correct count
     _safari_session_save(user.id, context)
 
-    # ── Safari Ball throw animation: ★ → ★★ → ★★★ ─────────────────────────
-    await query.edit_message_caption(caption="★", parse_mode="HTML")
-    await asyncio.sleep(0.8)
-    await query.edit_message_caption(caption="★★", parse_mode="HTML")
-    await asyncio.sleep(0.8)
-    await query.edit_message_caption(caption="★★★", parse_mode="HTML")
-    await asyncio.sleep(0.8)
-    # ── end animation ────────────────────────────────────────────────────────
+    # ── Safari Ball throw: official catch formula, real shake animation ──────
+    # Safari Pokémon are never battled/damaged, so they're always at full
+    # HP — the (3*MaxHP - 2*CurrentHP)/(3*MaxHP) term is therefore always
+    # exactly 1/3, same as a healthy Pokémon in a normal encounter.
+    species_catch_rate = max(0, enc.get('catch_rate', 45))
+    # Safari Ball behaves like a Great Ball (1.5x) by default; Rock/Bait
+    # throws shift that multiplier up or down via the existing catch_mod.
+    ball_multiplier = max(0.1, 1.5 + enc.get('catch_mod', 0.0))
+    status_multiplier = 1.0
 
-    # Base catch rates — legendaries are harder
-    base_catch = 0.35 if enc.get('rarity') == 'legendary' else 0.30
-    catch_chance = max(0.05, min(0.90, base_catch + enc.get('catch_mod', 0.0)))
-    caught = random.random() < catch_chance
+    caught, shakes, a = calculate_catch_result(100, 100, species_catch_rate, ball_multiplier, status_multiplier)
+    logger.info(
+        "[safari_throw_ball] species=%s catch_rate=%s ball_mult=%.2fx -> a=%s shakes=%s caught=%s",
+        enc.get('name'), species_catch_rate, ball_multiplier, a, shakes, caught,
+    )
+
+    async def _edit_caption(text: str) -> None:
+        await query.edit_message_caption(caption=text, parse_mode="HTML")
+
+    anim_text = await _play_shake_animation(_edit_caption, "You threw a Safari Ball!", shakes)
+    # ── end animation ────────────────────────────────────────────────────────
 
     if caught:
         ivs    = generate_event_ivs() if HIGH_IV_SAFARI_EVENT else generate_random_ivs()
@@ -15422,7 +15445,7 @@ async def safari_throw_ball_callback(update: Update, context: ContextTypes.DEFAU
 
         caught_display = display_name_with_shiny(enc['name'], safari_is_shiny)
         await query.edit_message_caption(
-            caption=f"★★★\nGotcha! <b>{caught_display}</b> was caught!",
+            caption=f"{anim_text}\n\n🎉 Gotcha!\n<b>{caught_display}</b> was caught!",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(kbd)
         )
@@ -15441,7 +15464,7 @@ async def safari_throw_ball_callback(update: Update, context: ContextTypes.DEFAU
         context.user_data['safari_in_action_menu'] = False
         context.user_data.pop('safari_current_encounter_id', None)
         await query.edit_message_caption(
-            caption=f"You threw a <b>Safari Ball!</b>\n\n<b>{enc['name']} got angry and fled!</b>",
+            caption=f"{anim_text}\n\n<b>{enc['name']} got angry and fled!</b>",
             parse_mode="HTML"
         )
         await _check_safari_limits(user.id, context, query)
@@ -15464,7 +15487,8 @@ async def safari_throw_ball_callback(update: Update, context: ContextTypes.DEFAU
 
     await query.edit_message_caption(
         caption=(
-            f"The Safari Ball missed!\n"
+            f"{anim_text}\n\n"
+            f"The Safari Ball broke free!\n"
             f"<b>{enc['name']}</b> is still there!\n\n"
             f"Choose an action for <b>{enc['name']}</b>.\n\n"
             f"Safari Balls: <b>{safari_balls}</b>"
