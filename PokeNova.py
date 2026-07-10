@@ -22758,11 +22758,13 @@ async def nc_accept_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             )
             return
 
-        # Mode validation
-        restricted_count = 0
-        for db_id in valid_pids:
-            if await _nc_is_restricted_by_db(db_id):
-                restricted_count += 1
+        # Mode validation — each Pokémon's restricted-status check is
+        # independent of the others, so run them concurrently instead of
+        # awaiting one at a time.
+        restricted_flags = await asyncio.gather(
+            *[_nc_is_restricted_by_db(db_id) for db_id in valid_pids]
+        )
+        restricted_count = sum(1 for flag in restricted_flags if flag)
         normal_count = size - restricted_count
 
         if mode == "6L":
@@ -23260,66 +23262,100 @@ async def nc_confirmteam_callback(update: Update, context: ContextTypes.DEFAULT_
 # ─── Battle start ──────────────────────────────────────────────────────────────
 
 async def _nc_load_team(player_id: int, db_ids: list) -> list:
-    """Load full battle-ready Pokémon data for a team."""
-    team = []
-    for db_id in db_ids:
-        conn = _nc_db()
-        cur  = conn.cursor()
-        cur.execute(
-            "SELECT pokemon_id, pokemon_name, level, nature, iv_hp, iv_atk, iv_def, iv_spa, iv_spd, iv_spe, ev_hp, ev_atk, ev_def, ev_spa, ev_spd, ev_spe, moves, COALESCE(shiny,0) FROM user_pokemon WHERE id=? AND user_id=?",
-            (db_id, player_id)
-        )
-        row = cur.fetchone()
-        conn.close()
+    """Load full battle-ready Pokémon data for a team.
+
+    Perf notes (behavior-preserving):
+      • All `user_pokemon` rows for this team are fetched in a single batched
+        SELECT (one connection, one query with an IN (...) clause) instead of
+        opening a fresh SQLite connection and running one SELECT per Pokémon.
+      • The independent `get_pokemon_battle_info(...)` calls (one per
+        Pokémon; each may hit PokéAPI/the move cache) are launched
+        concurrently via asyncio.gather() instead of being awaited one at a
+        time in a loop — these calls don't depend on each other's results.
+      • Final assembly still walks `db_ids` in the original order and applies
+        the exact same per-row logic (shiny artwork override, field mapping,
+        logging on missing row / missing info), so output is identical to
+        the previous sequential implementation.
+    """
+    if not db_ids:
+        return []
+
+    # ── 1. Single batched query for every row this team needs ────────────────
+    placeholders = ",".join("?" for _ in db_ids)
+    conn = _nc_db()
+    cur  = conn.cursor()
+    cur.execute(
+        f"SELECT id, pokemon_id, pokemon_name, level, nature, iv_hp, iv_atk, iv_def, iv_spa, iv_spd, iv_spe, "
+        f"ev_hp, ev_atk, ev_def, ev_spa, ev_spd, ev_spe, moves, COALESCE(shiny,0) "
+        f"FROM user_pokemon WHERE id IN ({placeholders}) AND user_id=?",
+        (*db_ids, player_id)
+    )
+    rows = cur.fetchall()
+    conn.close()
+
+    rows_by_id = {r[0]: r for r in rows}
+
+    # ── 2. Kick off all battle-info lookups concurrently ─────────────────────
+    async def _load_one(db_id):
+        row = rows_by_id.get(db_id)
         if not row:
             logger.error(f"_nc_load_team: no user_pokemon row for db_id={db_id} player_id={player_id}")
-            continue
-        poke_api_id = row[0]
+            return db_id, row, None
+        # row layout: id, pokemon_id, pokemon_name, level, nature, iv_hp..iv_spe, ev_hp..ev_spe, moves, shiny
+        poke_api_id = row[1]
         info = await get_pokemon_battle_info(
-            poke_api_id, row[2],
-            ivs={"hp":row[4],"attack":row[5],"defense":row[6],"special-attack":row[7],"special-defense":row[8],"speed":row[9]},
-            evs={"hp":row[10],"attack":row[11],"defense":row[12],"special-attack":row[13],"special-defense":row[14],"speed":row[15]},
-            nature=row[3],
-            stored_moves=json.loads(row[16]) if row[16] else None
+            poke_api_id, row[3],
+            ivs={"hp":row[5],"attack":row[6],"defense":row[7],"special-attack":row[8],"special-defense":row[9],"speed":row[10]},
+            evs={"hp":row[11],"attack":row[12],"defense":row[13],"special-attack":row[14],"special-defense":row[15],"speed":row[16]},
+            nature=row[4],
+            stored_moves=json.loads(row[17]) if row[17] else None
         )
         if not info:
             logger.error(f"_nc_load_team: get_pokemon_battle_info returned None for db_id={db_id} poke_api_id={poke_api_id} player_id={player_id}")
-        if info:
-            _team_is_shiny = bool(row[17])
-            # ── Artwork URL: always use the shiny artwork when the Pokémon is
-            #    shiny so that the battle renderer's artwork fallback path shows
-            #    the correct shiny artwork instead of the normal one.
-            #    info.get("sprite") is always the normal artwork URL from
-            #    get_pokemon_battle_info — override it for shiny Pokémon.
-            _dex_id      = info["id"]
-            _artwork_url = (
-                shiny_sprite_url(_dex_id)
-                if _team_is_shiny
-                else info.get("sprite")
-            )
-            team.append({
-                "db_id":   db_id,
-                "name":    row[1],
-                "level":   row[2],
-                "hp":      info["max_hp"],
-                "max_hp":  info["max_hp"],
-                "attack":  info["attack"],
-                "defense": info["defense"],
-                "sp_atk":  info["sp_atk"],
-                "sp_def":  info["sp_def"],
-                "speed":   info["speed"],
-                "types":   info["types"],
-                "moves":   info["moves"],
-                "nature":  row[3],
-                "shiny":   _team_is_shiny,
-                "status":  None,
-                # ── Sprite fallback system ──────────────────────────────────
-                # Numeric PokéAPI id + the correct artwork URL so the battle
-                # renderer falls back to shiny artwork for shiny Pokémon and
-                # normal artwork otherwise.  Never derived from the display name.
-                "dex_id":      _dex_id,
-                "artwork_url": _artwork_url,
-            })
+        return db_id, row, info
+
+    results = await asyncio.gather(*[_load_one(db_id) for db_id in db_ids])
+
+    # ── 3. Reassemble in original order, exactly as before ────────────────────
+    team = []
+    for db_id, row, info in results:
+        if not row or not info:
+            continue
+        _team_is_shiny = bool(row[18])
+        # ── Artwork URL: always use the shiny artwork when the Pokémon is
+        #    shiny so that the battle renderer's artwork fallback path shows
+        #    the correct shiny artwork instead of the normal one.
+        #    info.get("sprite") is always the normal artwork URL from
+        #    get_pokemon_battle_info — override it for shiny Pokémon.
+        _dex_id      = info["id"]
+        _artwork_url = (
+            shiny_sprite_url(_dex_id)
+            if _team_is_shiny
+            else info.get("sprite")
+        )
+        team.append({
+            "db_id":   db_id,
+            "name":    row[2],
+            "level":   row[3],
+            "hp":      info["max_hp"],
+            "max_hp":  info["max_hp"],
+            "attack":  info["attack"],
+            "defense": info["defense"],
+            "sp_atk":  info["sp_atk"],
+            "sp_def":  info["sp_def"],
+            "speed":   info["speed"],
+            "types":   info["types"],
+            "moves":   info["moves"],
+            "nature":  row[4],
+            "shiny":   _team_is_shiny,
+            "status":  None,
+            # ── Sprite fallback system ──────────────────────────────────
+            # Numeric PokéAPI id + the correct artwork URL so the battle
+            # renderer falls back to shiny artwork for shiny Pokémon and
+            # normal artwork otherwise.  Never derived from the display name.
+            "dex_id":      _dex_id,
+            "artwork_url": _artwork_url,
+        })
     return team
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -23660,8 +23696,12 @@ async def _nc_start_battle(context, battle_id: str) -> None:
     sel1 = bs.get("sel1", [])
     sel2 = bs.get("sel2", [])
 
-    team1 = await _nc_load_team(data["p1_id"], sel1)
-    team2 = await _nc_load_team(data["p2_id"], sel2)
+    # Both teams are fully independent of each other — load concurrently
+    # instead of one after the other.
+    team1, team2 = await asyncio.gather(
+        _nc_load_team(data["p1_id"], sel1),
+        _nc_load_team(data["p2_id"], sel2),
+    )
 
     if not team1 or not team2:
         try:
@@ -23699,8 +23739,10 @@ async def _nc_start_battle(context, battle_id: str) -> None:
     # Pick a random background (stored permanently for this battle)
     battle_bg = random.choice(_NC_BACKGROUNDS)
 
-    p1_has_dynamax_band = await _user_has_dynamax_band(data["p1_id"])
-    p2_has_dynamax_band = await _user_has_dynamax_band(data["p2_id"])
+    p1_has_dynamax_band, p2_has_dynamax_band = await asyncio.gather(
+        _user_has_dynamax_band(data["p1_id"]),
+        _user_has_dynamax_band(data["p2_id"]),
+    )
 
     data["battle_state"].update({
         "team1":     team1,
@@ -26415,8 +26457,10 @@ async def _rc_start_with_teams(context, battle_id: str, team1: list, team2: list
 
     battle_bg = random.choice(_NC_BACKGROUNDS)
 
-    p1_has_dynamax_band = await _user_has_dynamax_band(data["p1_id"])
-    p2_has_dynamax_band = await _user_has_dynamax_band(data["p2_id"])
+    p1_has_dynamax_band, p2_has_dynamax_band = await asyncio.gather(
+        _user_has_dynamax_band(data["p1_id"]),
+        _user_has_dynamax_band(data["p2_id"]),
+    )
 
     data["battle_state"].update({
         "team1":                 team1,
