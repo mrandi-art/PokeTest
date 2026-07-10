@@ -247,6 +247,18 @@ sqlite3.connect = _pooled_sqlite_connect
 # duplication or stale-read bugs.
 USER_CACHE: dict[int, dict] = {}
 
+# Sentinel used by helpers that optionally accept an already-loaded profile
+# dict (e.g. ensure_active_pokemon, _is_in_battle) so a hot path that has
+# already called get_user() once (like /hunt) can pass that same dict
+# straight through instead of triggering another get_user() lookup. A plain
+# `profile=None` default can't be used for this because None is also the
+# valid, meaningful return value for an unregistered trainer — passing it
+# through must still mean "here's the answer, it's nobody", not "go fetch
+# it yourself". Using a distinct sentinel keeps both cases unambiguous
+# while leaving every existing call site (which never passes this kwarg)
+# byte-for-byte unaffected.
+_PROFILE_UNSET = object()
+
 # user_ids with in-memory changes not yet written to disk.
 _USER_CACHE_DIRTY: set[int] = set()
 
@@ -3390,9 +3402,15 @@ def is_registered(user_id):
 
 # ════════════════════════════════════ BATTLE LOCK HELPERS ════════════════════════════════════
 
-def _is_in_battle(user_id: int) -> bool:
-    """Returns True if the trainer currently has an active wild battle lock."""
-    profile = get_user(user_id)
+def _is_in_battle(user_id: int, profile=_PROFILE_UNSET) -> bool:
+    """Returns True if the trainer currently has an active wild battle lock.
+
+    Accepts an optional pre-loaded profile dict so callers that already have
+    it (e.g. /hunt) can skip a redundant get_user() lookup; every existing
+    call site keeps calling this with just `user_id`, which behaves exactly
+    as before."""
+    if profile is _PROFILE_UNSET:
+        profile = get_user(user_id)
     if profile is None:
         return False
     return bool(profile.get("active_battle"))
@@ -3477,9 +3495,17 @@ def _refresh_battle_activity(user_id: int) -> None:
 
 # ════════════════════════════════════ END BATTLE LOCK HELPERS ════════════════════════════════
 
-def ensure_active_pokemon(user_id):
-    """Fallback migration to ensure player has active pokemon assigned from starter."""
-    profile = get_user(user_id)
+def ensure_active_pokemon(user_id, profile=_PROFILE_UNSET):
+    """Fallback migration to ensure player has active pokemon assigned from starter.
+
+    Accepts an optional pre-loaded profile dict (as returned by get_user())
+    so a caller that already has it in hand — e.g. /hunt, which needs the
+    same trainer row for several other checks — can pass it straight
+    through instead of triggering another get_user() lookup. Every existing
+    call site keeps calling this with just `user_id`, which falls back to
+    loading the profile internally exactly as before."""
+    if profile is _PROFILE_UNSET:
+        profile = get_user(user_id)
     if profile is None:
         return
     active_pokemon_id = profile.get("active_pokemon_id")
@@ -7166,7 +7192,14 @@ async def hunt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def _hunt_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Core hunt logic — called exactly once per /hunt invocation."""
     user = update.effective_user
-    ensure_active_pokemon(user.id)
+    # Load the trainer's profile ONCE and reuse it for every check below
+    # (starter migration, battle lock, region) instead of calling get_user()
+    # independently in each spot. USER_CACHE makes repeat calls free for a
+    # trainer who's already cached, but this also removes what would
+    # otherwise be a real, repeated SQLite SELECT for the (rare) case of a
+    # user_id not yet in USER_CACHE this session.
+    profile = get_user(user.id)
+    ensure_active_pokemon(user.id, profile)
     # Restore any persisted Safari session from DB (survives restarts/crashes)
     _safari_maybe_restore(user.id, context)
 
@@ -7207,13 +7240,14 @@ async def _hunt_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # ── end Safari branch ───────────────────────────────────────────────────
     
     # ── Battle lock: block /hunt if trainer already has an active wild battle ──
-    if _is_in_battle(user.id):
+    if _is_in_battle(user.id, profile):
         await update.message.reply_text("⚔️ You are already in a battle!")
         return
     # ── End battle lock check ────────────────────────────────────────────────
 
-    # Fetch user's current region
-    profile = get_user(user.id)
+    # Fetch user's current region (reuse the profile already loaded above —
+    # ensure_active_pokemon() may have updated it in place via update_user(),
+    # so this still always reflects the latest state)
     region = (profile.get("current_region") if profile else None) or "Kanto"
 
     if region not in REGION_DEX:
@@ -7258,9 +7292,12 @@ async def _hunt_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 sprite_url = data["sprites"]["other"]["official-artwork"]["front_default"]
             species_url = data["species"]["url"]
 
-            # Determine evolution stage dynamically via API
-            session = _get_http_session()
+            # Determine evolution stage dynamically via API (only needed for
+            # common spawns — legendary/mythical rarity already fixes the
+            # stage below, so skip fetching the HTTP session entirely here
+            # when it won't be used).
             if rarity == "common":
+                session = _get_http_session()
                 stage = await get_evolution_stage(session, species_url, raw_name)
             else:
                 stage = rarity
@@ -12773,16 +12810,30 @@ def _gencode_common_pokemon_pool() -> list[int]:
     return sorted(ids)
 
 
+_GENCODE_LEGENDARY_POOL_CACHE: list[int] | None = None
+
+
 def _gencode_legendary_pool() -> list[int]:
     """Every Legendary, Mythical, Ultra Beast, and Paradox dex ID known to
-    this bot. Used by the 'Random Legendary' gencode reward."""
-    ids: set[int] = set()
-    for region_data in REGION_DEX.values():
-        ids.update(region_data.get("legendary", []))
-        ids.update(region_data.get("mythical", []))
-    ids.update(GENCODE_ULTRA_BEAST_IDS)
-    ids.update(GENCODE_PARADOX_IDS)
-    return sorted(ids)
+    this bot. Used by the 'Random Legendary' gencode reward, and by /hunt's
+    rare-spawn roll (1-in-10,000 chance, every single hunt still calls this).
+
+    REGION_DEX, GENCODE_ULTRA_BEAST_IDS, and GENCODE_PARADOX_IDS are all
+    static for the life of the process, so the resulting pool never changes
+    once computed — it's built once (set union + sort) and memoized instead
+    of being rebuilt from scratch on every call. Both call sites only ever
+    read from the returned list (random.choice), so sharing the same cached
+    list object across calls is safe."""
+    global _GENCODE_LEGENDARY_POOL_CACHE
+    if _GENCODE_LEGENDARY_POOL_CACHE is None:
+        ids: set[int] = set()
+        for region_data in REGION_DEX.values():
+            ids.update(region_data.get("legendary", []))
+            ids.update(region_data.get("mythical", []))
+        ids.update(GENCODE_ULTRA_BEAST_IDS)
+        ids.update(GENCODE_PARADOX_IDS)
+        _GENCODE_LEGENDARY_POOL_CACHE = sorted(ids)
+    return _GENCODE_LEGENDARY_POOL_CACHE
 
 
 async def _gencode_random_pokemon_level(session: aiohttp.ClientSession, dex_id: int, pokemon_name: str) -> int:
@@ -30124,31 +30175,33 @@ def _captcha_db() -> sqlite3.Connection:
 
 
 def _captcha_get_state(user_id: int) -> dict:
-    """Load persisted CAPTCHA / hunt-counter state for one trainer."""
-    conn = _captcha_db()
-    cur = conn.cursor()
-    cur.execute(
-        "SELECT captcha_hunt_count, captcha_target, captcha_active, "
-        "captcha_correct_slot, captcha_attempts_left, captcha_started_at, "
-        "captcha_chat_id, captcha_message_id FROM users WHERE user_id = ?",
-        (user_id,)
-    )
-    row = cur.fetchone()
-    conn.close()
-    if not row:
+    """Load persisted CAPTCHA / hunt-counter state for one trainer.
+
+    Reads through get_user() (USER_CACHE) instead of issuing a fresh SQL
+    SELECT — the captcha_* columns live on the same `users` row get_user()
+    already loads for every other trainer-profile check in the bot, and
+    USER_CACHE is write-through (see its module docstring): any prior
+    _captcha_set_state() call is reflected immediately, even before it's
+    flushed to disk. In a /hunt call this row has typically already been
+    loaded once earlier in the same request (region check, battle-lock
+    check, etc.), so this turns what used to be a guaranteed extra
+    `SELECT ... FROM users WHERE user_id = ?` on every single hunt into a
+    plain in-memory dict lookup, with byte-identical results."""
+    profile = get_user(user_id)
+    if not profile:
         return {
             "hunt_count": 0, "target": 0, "active": False, "correct_slot": 0,
             "attempts_left": 0, "started_at": 0, "chat_id": 0, "message_id": 0,
         }
     return {
-        "hunt_count": row[0] or 0,
-        "target": row[1] or 0,
-        "active": bool(row[2]),
-        "correct_slot": row[3] or 0,
-        "attempts_left": row[4] or 0,
-        "started_at": row[5] or 0,
-        "chat_id": row[6] or 0,
-        "message_id": row[7] or 0,
+        "hunt_count": profile.get("captcha_hunt_count") or 0,
+        "target": profile.get("captcha_target") or 0,
+        "active": bool(profile.get("captcha_active")),
+        "correct_slot": profile.get("captcha_correct_slot") or 0,
+        "attempts_left": profile.get("captcha_attempts_left") or 0,
+        "started_at": profile.get("captcha_started_at") or 0,
+        "chat_id": profile.get("captcha_chat_id") or 0,
+        "message_id": profile.get("captcha_message_id") or 0,
     }
 
 
