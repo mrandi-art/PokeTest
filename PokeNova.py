@@ -77,7 +77,7 @@ logger = logging.getLogger(__name__)
 # pool, or check_same_thread=False tricks.
 #
 # What was actually expensive before this: every single one of the ~200 call
-# sites did `sqlite3.connect("trainers.db")` — opening (and then closing) the
+# sites did `sqlite3.connect("ZNX.db")` — opening (and then closing) the
 # database FILE on every single query, every command, every callback. That
 # file-open/close cost (plus re-negotiating pragmas/journal state each time)
 # is the dominant fixed latency on a query this small, far more than the
@@ -91,7 +91,7 @@ logger = logging.getLogger(__name__)
 #     code going forward (per requirement #2).
 #   - _PooledConnectionProxy is a thin wrapper returned by our patched
 #     sqlite3.connect(), so all ~200 EXISTING call sites — which look like
-#     `conn = sqlite3.connect("trainers.db"); ...; conn.close()` — keep
+#     `conn = sqlite3.connect("ZNX.db"); ...; conn.close()` — keep
 #     working completely unmodified, but `.close()` now just releases the
 #     shared connection back to the pool instead of actually closing the
 #     file. This means we get the full latency win without a 200-site,
@@ -105,7 +105,7 @@ _real_sqlite_connect = sqlite3.connect
 # Paths that should be pooled/tuned. Anything else (e.g. a one-off script
 # opening some unrelated file) falls through to the real sqlite3.connect.
 _POOLED_DB_PATHS = {
-    "trainers.db",
+    "ZNX.db",
     "pokeapi_cache.db",
     "t17273728287283373738.db",
     "t1727372828728stereolodu8.db",
@@ -141,7 +141,7 @@ def _apply_perf_pragmas(conn: sqlite3.Connection) -> None:
         logger.warning(f"[DB POOL] Failed to apply performance PRAGMAs: {e}")
 
 
-def _get_raw_db(path: str = "trainers.db") -> sqlite3.Connection:
+def _get_raw_db(path: str = "ZNX.db") -> sqlite3.Connection:
     """Return the real, shared sqlite3.Connection for `path`, creating +
     tuning it on first use. Internal only — everything outside this pool
     block should call get_db(), which wraps this in a proxy so a stray
@@ -168,7 +168,7 @@ def release_db(conn) -> None:
 
 class _PooledConnectionProxy:
     """Wraps a pooled sqlite3.Connection so existing call sites that do
-    `conn = sqlite3.connect("trainers.db"); ...; conn.close()` keep working
+    `conn = sqlite3.connect("ZNX.db"); ...; conn.close()` keep working
     unmodified, while actually reusing one shared, WAL-tuned connection.
 
     Every attribute access (execute, cursor, commit, executemany, etc.)
@@ -200,7 +200,7 @@ class _PooledConnectionProxy:
         return self._conn.__exit__(*exc)
 
 
-def get_db(path: str = "trainers.db") -> "_PooledConnectionProxy":
+def get_db(path: str = "ZNX.db") -> "_PooledConnectionProxy":
     """Return the shared, pooled connection for `path` (creating + tuning
     it on first use), wrapped so it's always safe to call .close() on the
     result — this is the preferred API for any new code (per requirement
@@ -281,7 +281,7 @@ def _users_table_columns() -> list[str]:
     migration in init_db()), so USER_CACHE never silently drops a column."""
     global _USERS_TABLE_COLUMNS
     if _USERS_TABLE_COLUMNS is None:
-        conn = get_db("trainers.db")
+        conn = get_db("ZNX.db")
         cur = conn.execute("PRAGMA table_info(users)")
         _USERS_TABLE_COLUMNS = [row[1] for row in cur.fetchall()]
     return _USERS_TABLE_COLUMNS
@@ -293,7 +293,7 @@ def _load_user_row_from_db(user_id: int) -> dict | None:
     registered (no row yet) — callers must handle that (same as the old
     is_registered()/direct-SELECT pattern)."""
     columns = _users_table_columns()
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cur = conn.execute(f"SELECT {', '.join(columns)} FROM users WHERE user_id = ?", (user_id,))
     row = cur.fetchone()
     if row is None:
@@ -392,7 +392,7 @@ async def _flush_user_cache_once() -> int:
             return 0
         dirty_ids = list(_USER_CACHE_DIRTY)
         columns = [c for c in _users_table_columns() if c != "user_id"]
-        conn = get_db("trainers.db")
+        conn = get_db("ZNX.db")
         try:
             for uid in dirty_ids:
                 profile = USER_CACHE.get(uid)
@@ -925,7 +925,7 @@ def _grant_nova_chosen_auto_rewards_db(user_id: int) -> str:
     protect the `users` row)."""
     increment_user(user_id, master_ball=1)
     stone_name = random.choice(COMMON_MEGA_STONES)
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     conn.execute(
         "INSERT INTO user_stones (user_id, stone_name, quantity) VALUES (?, ?, 1) "
         "ON CONFLICT(user_id, stone_name) DO UPDATE SET quantity = quantity + 1",
@@ -1172,7 +1172,7 @@ def _safari_session_save(user_id: int, context) -> None:
     region     = context.user_data.get("safari_region", "")
     balls      = context.user_data.get("safari_balls", 0)
     hunt_count = context.user_data.get("safari_hunt_count", 0)
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """UPDATE users
@@ -1193,7 +1193,7 @@ def _safari_session_clear_db(user_id: int) -> None:
     Call this when the Safari session ends normally (hunt limit / balls out / /exit).
     Does NOT clear the daily-use stamp — use _clear_safari_state_full for that.
     """
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """UPDATE users
@@ -1214,7 +1214,7 @@ def _safari_session_load_all_active() -> list[dict]:
     can be restored into context.user_data when they next interact.
     Returns a list of dicts with keys: user_id, region, balls, hunt_count.
     """
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """SELECT user_id, safari_session_region, safari_session_balls,
@@ -1236,7 +1236,7 @@ def _safari_session_restore_for_user(user_id: int) -> dict | None:
     Returns a dict with session data if the session is active, else None.
     This is called lazily when a user with a stored session first interacts.
     """
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """SELECT safari_session_active, safari_session_region,
@@ -1886,7 +1886,7 @@ def _camp_remaining(seconds: int) -> str:
         return f"{mins}m"
 
 def _camp_get_pokemon_row(pokemon_id: int, user_id: int | None = None):
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     if user_id is None:
         cursor.execute(
@@ -1912,7 +1912,7 @@ def _camp_name(pokemon_id: int, name: str) -> str:
     return f"{name} [In Camp]" if is_pokemon_in_camp(pokemon_id) else name
 
 def _camp_get_user_active(user_id: int):
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """SELECT user_id, camp_pokemon_id, camp_start_time, camp_end_time, camp_cooldown_end,
@@ -2014,7 +2014,7 @@ async def _camp_distribute_due_rewards(application: Application):
     # per-user dict keyed by user_id, not an indexed table). This reads
     # camp_pokemon_id/camp_cooldown_end straight from disk to find WHICH
     # users need attention this pass.
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """SELECT user_id, camp_pokemon_id, camp_start_time, camp_end_time, camp_cooldown_end,
@@ -2062,7 +2062,7 @@ async def _camp_distribute_due_rewards(application: Application):
 
                 # user_pokemon is a separate table, not part of USER_CACHE —
                 # still goes straight to the (pooled) connection as before.
-                conn2 = get_db("trainers.db")
+                conn2 = get_db("ZNX.db")
                 conn2.execute(
                     "UPDATE user_pokemon SET in_camp = 0, camp_start_time = 0, camp_end_time = 0, pokemon_bond = ? WHERE id = ? AND user_id = ?",
                     (new_bond, camp_pokemon_id, user_id),
@@ -2141,7 +2141,7 @@ async def _camp_distribute_due_rewards(application: Application):
                 # replace the normal reward, reset cooldowns, or affect the schedule.
                 mega_stone = _camp_mega_stone_for(species_name)
                 if mega_stone:
-                    conn3 = get_db("trainers.db")
+                    conn3 = get_db("ZNX.db")
                     conn3.execute(
                         "INSERT INTO user_stones (user_id, stone_name, quantity) VALUES (?, ?, 1) "
                         "ON CONFLICT(user_id, stone_name) DO UPDATE SET quantity = quantity + 1",
@@ -2393,7 +2393,7 @@ async def camp_yes_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     end_ts = start_ts + CAMP_DURATION_SECONDS
     schedule = _camp_generate_schedule(start_ts)
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """UPDATE users
@@ -2442,7 +2442,7 @@ async def leavecamp(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     p_row = _camp_get_pokemon_row(data["camp_pokemon_id"], user.id)
     pokemon_name = p_row[3] if p_row else "your Pokémon"
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("UPDATE user_pokemon SET in_camp = 0, camp_start_time = 0, camp_end_time = 0 WHERE id = ? AND user_id = ?", (data["camp_pokemon_id"], user.id))
     cursor.execute(
@@ -2859,7 +2859,7 @@ def init_db():
     conn.close()
 
     # Apply the same logic to trainers.db
-    conn_trainers = sqlite3.connect("trainers.db")
+    conn_trainers = sqlite3.connect("ZNX.db")
     cursor_trainers = conn_trainers.cursor()
     cursor_trainers.execute(
         """
@@ -3446,7 +3446,7 @@ def _update_last_active(user_id: int) -> None:
 def _log_battle_event(user_id: int, event_type: str = "wild") -> None:
     """Record a battle start for 'battles today' stat tracking."""
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         conn.execute(
             "INSERT INTO battle_events (user_id, event_type, created_at) VALUES (?,?,?)",
             (user_id, event_type, int(time.time()))
@@ -3515,7 +3515,7 @@ def ensure_active_pokemon(user_id, profile=_PROFILE_UNSET):
         # user_pokemon is a separate table, not covered by USER_CACHE — this
         # INSERT still goes straight to the (pooled) connection, same as
         # before, just no longer opening/closing its own fresh connection.
-        conn = get_db("trainers.db")
+        conn = get_db("ZNX.db")
         cursor = conn.cursor()
         ivs = generate_random_ivs()
         nature = random.choice(list(NATURES.keys()))
@@ -3642,7 +3642,7 @@ async def _execute_rank_drop(application: Application) -> None:
     # Minimum exp for each rank index (used to set trainer_exp to the floor of the new rank)
     rank_min_exp = {name: min_exp for name, min_exp, _ in TRAINER_RANKS}
 
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         "SELECT user_id, trainer_name, username, COALESCE(trainer_exp, 0) FROM users "
@@ -3781,7 +3781,7 @@ async def _prompt_next_move(context, pending_id: str) -> None:
     p = PENDING_MOVES[pending_id]
 
     # Reload the live moveset from DB — never use a cached snapshot
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     c = conn.cursor()
     c.execute("SELECT moves FROM user_pokemon WHERE id = ?", (p["pokemon_db_id"],))
     row = c.fetchone()
@@ -3802,7 +3802,7 @@ async def _prompt_next_move(context, pending_id: str) -> None:
             # Auto-learn — save immediately and loop to the next candidate
             current_moves.append(move_name)
             p["move_queue"].pop(0)
-            conn = sqlite3.connect("trainers.db")
+            conn = sqlite3.connect("ZNX.db")
             c = conn.cursor()
             c.execute("UPDATE user_pokemon SET moves = ? WHERE id = ?",
                       (json.dumps(current_moves), p["pokemon_db_id"]))
@@ -3957,7 +3957,7 @@ async def _grant_ev_yield(pokemon_db_id: int, wild_pokemon_id) -> None:
             return
 
         # Read current EVs
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cur = conn.cursor()
         cur.execute(
             "SELECT ev_hp, ev_atk, ev_def, ev_spa, ev_spd, ev_spe FROM user_pokemon WHERE id = ?",
@@ -4005,7 +4005,7 @@ async def handle_exp_gain(user_id, pokemon_db_id, wild_lvl, rarity, context: Con
     Level 100 is an absolute cap: a Pokémon already at or above it must never
     gain EXP, level up, or trigger move/evolution checks again.
     """
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT pokemon_name, pokemon_id, level, exp, moves FROM user_pokemon WHERE id = ?", (pokemon_db_id,))
     row = cursor.fetchone()
@@ -4191,7 +4191,7 @@ async def ml_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         
     elif action == "mlyes":
         # Reload current moves from DB so the replace-UI is never stale
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         c = conn.cursor()
         c.execute("SELECT moves FROM user_pokemon WHERE id = ?", (p_data["pokemon_db_id"],))
         row = c.fetchone()
@@ -4247,7 +4247,7 @@ async def ml_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         new_move_name = p_data["new_move"]["name"]
 
         # Reload live moveset from DB — never rely on cached list
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         c = conn.cursor()
         c.execute("SELECT moves FROM user_pokemon WHERE id = ?", (p_data["pokemon_db_id"],))
         row = c.fetchone()
@@ -4279,7 +4279,7 @@ async def get_target_pokemon(user_id, search_args):
     if not search_args: return None, "Usage error"
     pokemon_name = " ".join(search_args).lower()
     
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT id, pokemon_name, level, ev_hp, ev_atk, ev_def, ev_spa, ev_spd, ev_spe, iv_hp, iv_atk, iv_def, iv_spa, iv_spd, iv_spe FROM user_pokemon WHERE user_id = ? AND LOWER(pokemon_name) = ? LIMIT 1", (user_id, pokemon_name))
     row = cursor.fetchone()
@@ -4338,7 +4338,7 @@ def apply_boost(pkmn_id: int, stat_col: str, current_val: int, boosted_stats: li
         return current_val, boosted_stats, False, "IV is already at maximum (31)."
     new_val = current_val + 1
     new_boosted = boosted_stats + [stat_key]
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     conn.execute(f"UPDATE user_pokemon SET {stat_col} = ?, boosted_stats = ? WHERE id = ?",
                  (new_val, json.dumps(new_boosted), pkmn_id))
     conn.commit()
@@ -4360,7 +4360,7 @@ def apply_vitamin(pkmn_id: int, stat_col: str, current_val: int, all_evs: dict, 
     room_total = 510 - total
     actual_increase = min(10, room_in_stat, room_total)
     new_val = current_val + actual_increase
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     conn.execute(f"UPDATE user_pokemon SET {stat_col} = ? WHERE id = ?", (new_val, pkmn_id))
     conn.commit()
     increment_user(user_id, vitamin=-1)
@@ -4375,7 +4375,7 @@ def apply_berry(pkmn_id: int, stat_col: str, current_val: int, user_id: int) -> 
         return 0, 0, False, "This stat's EVs are already at 0."
     actual_reduction = min(10, current_val)
     new_val = max(0, current_val - 10)
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     conn.execute(f"UPDATE user_pokemon SET {stat_col} = ? WHERE id = ?", (new_val, pkmn_id))
     conn.commit()
     increment_user(user_id, berry=-1)
@@ -4550,7 +4550,7 @@ def _get_pkmn_iv_ev_row(pkmn_id: int, user_id: int):
     Fetches a pokemon's full IV/EV/boosted_stats row.
     Returns (pkmn_id, pk_name, level, ivs_dict, evs_dict, boosted_stats_list) or None.
     """
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """SELECT id, pokemon_name, level,
@@ -4674,7 +4674,7 @@ async def _execute_candy(query_or_msg, context, user_id: int, pkmn_db_id: int) -
 
     profile = get_user(user_id)
     candy_count = (profile.get("candy") or 0) if profile else 0
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT pokemon_name, level FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_db_id, user_id))
     p_row = cursor.fetchone()
@@ -4722,7 +4722,7 @@ async def _apply_evolution(
     else here reproduces the /stats-can't-find-it bug this exists to fix."""
     new_display_name = new_api_id.replace("-", " ").title()
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("UPDATE user_pokemon SET pokemon_id = ?, pokemon_name = ? WHERE id = ?",
                    (new_api_id, new_display_name, pkmn_db_id))
@@ -4759,7 +4759,7 @@ async def _execute_evolve(query_or_msg, context, user_id: int, pkmn_db_id: int) 
     is_callback = hasattr(query_or_msg, "edit_message_text")
     send_text = query_or_msg.edit_message_text if is_callback else query_or_msg.message.reply_text
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT id, pokemon_id, pokemon_name, level, COALESCE(shiny, 0) FROM user_pokemon WHERE id = ? AND user_id = ?",
                    (pkmn_db_id, user_id))
@@ -4906,7 +4906,7 @@ async def evolve_form_choice_callback(update: Update, context: ContextTypes.DEFA
 
     await query.answer()
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         "SELECT id, pokemon_id, pokemon_name, level, COALESCE(shiny, 0) FROM user_pokemon WHERE id = ? AND user_id = ?",
@@ -4957,7 +4957,7 @@ async def _execute_release_ask(query_or_msg, context, user_id: int, pkmn_db_id: 
     Works from callbacks (stats buttons) and plain messages (groups/DMs)."""
     is_callback = hasattr(query_or_msg, "edit_message_text")
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT pokemon_name, COALESCE(special_tag, '') FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_db_id, user_id))
     row = cursor.fetchone()
@@ -5006,7 +5006,7 @@ async def _execute_squad_add(query_or_msg, context, user_id: int, pkmn_db_id: in
     sid, team_name, pokemon_ids_json, is_active = squad
     pokemon_ids = json.loads(pokemon_ids_json or "[]")
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT pokemon_name FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_db_id, user_id))
     row = cursor.fetchone()
@@ -5102,7 +5102,7 @@ async def boost_stat_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     stat_col = parts[1]  # e.g. iv_hp
 
     # Security: verify ownership in DB
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT id FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_id, user.id))
     if not cursor.fetchone():
@@ -5246,7 +5246,7 @@ async def vitamin_stat_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
     stat_col = parts[1]  # e.g. ev_hp
 
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT id FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_id, user.id))
     if not cursor.fetchone():
@@ -5392,7 +5392,7 @@ async def berry_stat_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     stat_col = parts[1]  # e.g. ev_hp
 
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT id FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_id, user.id))
     if not cursor.fetchone():
@@ -5519,7 +5519,7 @@ async def candy_use_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     pkmn_id = parts[2]
     amount_requested = int(parts[3])
     
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cursor = conn.cursor()
     
     # Ownership guard: verify this Pokémon belongs to the clicker
@@ -5590,7 +5590,7 @@ async def candy_use_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 def get_user_squads(user_id):
     """Returns all squads (rows) for a user."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT id, team_name, pokemon_ids, is_active FROM user_squads WHERE user_id = ? ORDER BY id ASC", (user_id,))
     rows = cursor.fetchall()
@@ -5599,7 +5599,7 @@ def get_user_squads(user_id):
 
 def get_active_squad(user_id):
     """Returns the active squad row or None."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT id, team_name, pokemon_ids, is_active FROM user_squads WHERE user_id = ? AND is_active = 1 LIMIT 1", (user_id,))
     row = cursor.fetchone()
@@ -5608,7 +5608,7 @@ def get_active_squad(user_id):
 
 def save_squad_pokemon_ids(squad_id, pokemon_ids: list):
     """Saves the pokemon_ids list for a squad."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("UPDATE user_squads SET pokemon_ids = ? WHERE id = ?", (json.dumps(pokemon_ids), squad_id))
     conn.commit()
@@ -5621,7 +5621,7 @@ def remove_pokemon_from_all_squads(user_id, pkmn_db_id) -> None:
     moment a Pokémon is sent to Camp so it's automatically pulled out of
     any squad it was a member of.
     """
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT id, pokemon_ids FROM user_squads WHERE user_id = ?", (user_id,))
     rows = cursor.fetchall()
@@ -5641,7 +5641,7 @@ def remove_pokemon_from_all_squads(user_id, pkmn_db_id) -> None:
 
 def set_active_team_db(user_id, squad_id):
     """Sets one squad as active, deactivating all others for that user."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("UPDATE user_squads SET is_active = 0 WHERE user_id = ?", (user_id,))
     cursor.execute("UPDATE user_squads SET is_active = 1 WHERE id = ? AND user_id = ?", (squad_id, user_id))
@@ -5650,7 +5650,7 @@ def set_active_team_db(user_id, squad_id):
 
 def create_squad(user_id, team_name):
     """Creates a new squad and returns its id."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("INSERT INTO user_squads (user_id, team_name, pokemon_ids, is_active) VALUES (?, ?, '[]', 0)", (user_id, team_name))
     squad_id = cursor.lastrowid
@@ -5660,7 +5660,7 @@ def create_squad(user_id, team_name):
 
 def get_squad_by_id(squad_id, user_id):
     """Returns a single squad row by id, verifying ownership."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT id, team_name, pokemon_ids, is_active FROM user_squads WHERE id = ? AND user_id = ?", (squad_id, user_id))
     row = cursor.fetchone()
@@ -5681,7 +5681,7 @@ def get_usable_squad_pokemon(user_id, fainted_ids=None):
     if not pokemon_ids:
         return []
     usable = []
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     for pid in pokemon_ids:
         if pid in fainted_ids:
@@ -5725,7 +5725,7 @@ async def build_squad_ui(user_id, squad_id=None):
     lines = [f"{team_name}{active_tag}\n", "━━━━━━━━━━━━━━━━━━\n"]
 
     if pokemon_ids:
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         for i, pid in enumerate(pokemon_ids, 1):
             cursor.execute(
@@ -5850,7 +5850,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 page = 1
 
         # Fetch all owned pokemon using the standard find_duplicate_pokemon schema
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute(
             """SELECT id, pokemon_id, pokemon_name, level, nature,
@@ -5944,7 +5944,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         pokemon_ids = json.loads(pokemon_ids_json or "[]")
 
         # Verify ownership
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute("SELECT pokemon_name FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_db_id, user.id))
         row = cursor.fetchone()
@@ -5983,7 +5983,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
         text = f"➖ Remove Pokémon from {team_name}\n\nSelect Pokémon to remove:\n"
         keyboard = []
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         for i, pid in enumerate(pokemon_ids, 1):
             cursor.execute("SELECT pokemon_name, level, COALESCE(shiny, 0), COALESCE(special_tag, '') FROM user_pokemon WHERE id = ? AND user_id = ?", (pid, user.id))
@@ -6007,7 +6007,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         sid, team_name, pokemon_ids_json, is_active = squad
         pokemon_ids = json.loads(pokemon_ids_json or "[]")
 
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute("SELECT pokemon_name FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_db_id, user.id))
         row = cursor.fetchone()
@@ -6045,7 +6045,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 await query.answer("Squad is empty.", show_alert=True)
                 return
             text = f"🔄 Swap Order — {team_name}\n\nSelect Pokémon to move:\n"
-            conn = sqlite3.connect("trainers.db")
+            conn = sqlite3.connect("ZNX.db")
             cursor = conn.cursor()
             keyboard = []
             row_btns = []
@@ -6074,7 +6074,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             sid, team_name, pokemon_ids_json, is_active = squad
             pokemon_ids = json.loads(pokemon_ids_json or "[]")
 
-            conn = sqlite3.connect("trainers.db")
+            conn = sqlite3.connect("ZNX.db")
             cursor = conn.cursor()
             src_name = "?"
             cursor.execute("SELECT pokemon_name FROM user_pokemon WHERE id = ?", (pokemon_ids[src],))
@@ -6117,7 +6117,7 @@ async def squad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         save_squad_pokemon_ids(squad_id, pokemon_ids)
 
         # Get moved pokemon name
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute("SELECT pokemon_name FROM user_pokemon WHERE id = ?", (pokemon_ids[dst],))
         r = cursor.fetchone()
@@ -6656,7 +6656,7 @@ async def choose_starter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     ivs = generate_random_ivs()
 
     # ── Save to database ────────────────────────────────────────────────────
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
 
     cursor.execute("""
@@ -7278,7 +7278,7 @@ def has_caught_species(user_id: int, species_name: str) -> bool:
     """Returns True if the trainer already owns at least one Pokémon of the given species name.
     Comparison is case-insensitive and based on species name only (ignores nature, level, IVs, etc.)."""
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute(
             "SELECT 1 FROM user_pokemon WHERE user_id = ? AND LOWER(pokemon_name) = ? LIMIT 1",
@@ -7321,7 +7321,7 @@ def display_name_with_shiny(name: str, is_shiny: bool) -> str:
 def get_pokemon_shiny(pkmn_db_id: int) -> bool:
     """Fetches whether a user_pokemon row is marked shiny (DB integer 0/1)."""
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute("SELECT shiny FROM user_pokemon WHERE id = ?", (pkmn_db_id,))
         row = cursor.fetchone()
@@ -7351,7 +7351,7 @@ def append_special_tag(name: str, special_tag: str, html: bool = True) -> str:
 def get_pokemon_special_tag(pkmn_db_id: int) -> str:
     """Fetches a single user_pokemon row's special_tag by id. Returns '' if none/not found."""
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute("SELECT COALESCE(special_tag, '') FROM user_pokemon WHERE id = ?", (pkmn_db_id,))
         row = cursor.fetchone()
@@ -7650,7 +7650,7 @@ async def battle_start_callback(update: Update, context: ContextTypes.DEFAULT_TY
     )
 
     # Fetch user's registered active pokemon
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("""
         SELECT u.trainer_name, p.pokemon_id, p.level, p.nature, p.iv_hp, p.iv_atk, p.iv_def, p.iv_spa, p.iv_spd, p.iv_spe,
@@ -7687,7 +7687,7 @@ async def battle_start_callback(update: Update, context: ContextTypes.DEFAULT_TY
             squad_pokemon_ids = all_squad_pids
             lead_pid = all_squad_pids[0]
             # Load lead pokemon data
-            conn2 = sqlite3.connect("trainers.db")
+            conn2 = sqlite3.connect("ZNX.db")
             c2 = conn2.cursor()
             c2.execute("SELECT pokemon_id, level, nature, iv_hp, iv_atk, iv_def, iv_spa, iv_spd, iv_spe, ev_hp, ev_atk, ev_def, ev_spa, ev_spd, ev_spe, moves, id FROM user_pokemon WHERE id = ? AND user_id = ?", (lead_pid, user.id))
             lead_row = c2.fetchone()
@@ -8176,7 +8176,7 @@ async def _do_battle_switch(query, context: ContextTypes.DEFAULT_TYPE, pkmn_db_i
     if not state:
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT pokemon_id, level, nature, iv_hp, iv_atk, iv_def, iv_spa, iv_spd, iv_spe, ev_hp, ev_atk, ev_def, ev_spa, ev_spd, ev_spe, moves FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_db_id, user.id))
     row = cursor.fetchone()
@@ -8280,7 +8280,7 @@ def get_available_squad(user_id, squad_pokemon_ids, fainted_ids, current_db_id):
     result = []
     if not squad_pokemon_ids:
         return result
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     for pid in squad_pokemon_ids:
         cursor.execute("SELECT pokemon_name, level, COALESCE(special_tag, '') FROM user_pokemon WHERE id = ? AND user_id = ?", (pid, user_id))
@@ -8673,7 +8673,7 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     elif ball_type == "repeat":
         if rb <= 0: return await query.answer("No Repeat Balls left!", show_alert=True)
         increment_user(user.id, repeatballs=-1)
-        conn = get_db("trainers.db")
+        conn = get_db("ZNX.db")
         cursor = conn.cursor()
         cursor.execute("SELECT 1 FROM user_pokemon WHERE user_id = ? AND pokemon_id = ? LIMIT 1", (user.id, str(wild_info["id"])))
         caught_before = cursor.fetchone() is not None
@@ -8790,7 +8790,7 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         
         wild_is_shiny = state.get("wild_shiny", False)
         shiny_int = 1 if wild_is_shiny else 0
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute("""
             INSERT INTO user_pokemon 
@@ -8879,7 +8879,7 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             usable = [pid for pid in squad_pids if pid not in fainted_ids and pid != state["user_info"]["db_id"]]
 
             if usable:
-                conn_sw = sqlite3.connect("trainers.db")
+                conn_sw = sqlite3.connect("ZNX.db")
                 cur_sw = conn_sw.cursor()
                 switch_lines = [f"{fail_text}\n\nChoose another Pokémon:\n"]
                 switch_kbd = []
@@ -9282,7 +9282,7 @@ async def master_ball_yes_callback(update: Update, context: ContextTypes.DEFAULT
     wild_is_shiny = state.get("wild_shiny", False)
     shiny_int = 1 if wild_is_shiny else 0
     moves_json = json.dumps([m["name"] for m in w["moves"]])
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("""
         INSERT INTO user_pokemon
@@ -9364,7 +9364,7 @@ async def master_ball_back_callback(update: Update, context: ContextTypes.DEFAUL
 
 def remove_pokemon_from_system(user_id, pkmn_id):
     """Helper to cleanly delete a pokemon and remove it from squads and active status."""
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cursor = conn.cursor()
     
     # 1. Remove from squads
@@ -9414,7 +9414,7 @@ async def release_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         except Exception:
             await query.message.reply_text(text, **kwargs)
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT pokemon_name, COALESCE(special_tag, '') FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_id, user.id))
     row = cursor.fetchone()
@@ -9499,7 +9499,7 @@ async def release_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 # ════════════════════════════════════ /STATS COMMAND SYSTEM ════════════════════════════════════
 
 async def fetch_pokemon_stats_data(pkmn_id, user_id):
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("""
         SELECT pokemon_id, pokemon_name, level, exp, nature, 
@@ -9557,7 +9557,7 @@ STATS_SELECT_PAGE_SIZE = 10
 
 def find_duplicate_pokemon(user_id: int, pokemon_name: str) -> list:
     """Returns all user_pokemon rows matching pokemon_name (species, case-insensitive)."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """SELECT id, pokemon_id, pokemon_name, level, nature,
@@ -9576,7 +9576,7 @@ def find_duplicate_pokemon(user_id: int, pokemon_name: str) -> list:
 
 def find_pokemon_by_nickname(user_id: int, nickname: str) -> list:
     """Returns all user_pokemon rows matching nickname (case-insensitive)."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """SELECT id, pokemon_id, pokemon_name, level, nature,
@@ -9947,7 +9947,7 @@ async def universal_pokemon_select_callback(update: Update, context: ContextType
             return
 
         # Security: verify ownership
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute("SELECT id FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_db_id, user.id))
         owned_row = cursor.fetchone()
@@ -10089,7 +10089,7 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
 
     # ── Fuzzy search fallback ──────────────────────────────────────────────
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT DISTINCT pokemon_name, pokemon_id FROM user_pokemon WHERE user_id = ?", (user.id,))
     owned = cursor.fetchall()
@@ -10183,7 +10183,7 @@ async def sstats_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
 
         # Security: verify ownership
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute(
             "SELECT id, pokemon_name FROM user_pokemon WHERE id = ? AND user_id = ?",
@@ -10465,7 +10465,7 @@ async def stats_setfav_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     # Check the Pokémon belongs to this user
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         "SELECT pokemon_name, COALESCE(nickname,''), COALESCE(is_favorite,0), COALESCE(special_tag,'') FROM user_pokemon WHERE id = ? AND user_id = ?",
@@ -10484,7 +10484,7 @@ async def stats_setfav_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
     if already_fav:
         # Toggle off
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute("UPDATE user_pokemon SET is_favorite = 0 WHERE id = ? AND user_id = ?", (pkmn_id, user.id))
         conn.commit()
@@ -10504,7 +10504,7 @@ async def stats_setfav_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     # Count existing favourites
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT COUNT(*) FROM user_pokemon WHERE user_id = ? AND is_favorite = 1", (user.id,))
     fav_count = cursor.fetchone()[0]
@@ -10545,7 +10545,7 @@ async def fav_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     if not await validate_owner(query, owner_id):
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT COUNT(*) FROM user_pokemon WHERE user_id = ? AND is_favorite = 1", (user.id,))
     fav_count = cursor.fetchone()[0]
@@ -10555,7 +10555,7 @@ async def fav_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         await query.answer("⚠️ You already have 6 favourites!", show_alert=True)
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("UPDATE user_pokemon SET is_favorite = 1 WHERE id = ? AND user_id = ?", (pkmn_id, user.id))
     conn.commit()
@@ -10617,7 +10617,7 @@ async def stats_nickname_callback(update: Update, context: ContextTypes.DEFAULT_
     if not await validate_owner(query, owner_id):
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT pokemon_name, COALESCE(nickname,'') FROM user_pokemon WHERE id = ? AND user_id = ?", (pkmn_id, user.id))
     row = cursor.fetchone()
@@ -10636,7 +10636,7 @@ async def _start_nickname_prompt(bot, user_id: int, chat_id: int, pkmn_id: int, 
     # Fetch official artwork
     pkmn_data_row = None
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute("SELECT pokemon_id, COALESCE(shiny,0) FROM user_pokemon WHERE id = ?", (pkmn_id,))
         pkmn_data_row = cursor.fetchone()
@@ -10750,7 +10750,7 @@ async def nickname_reply_handler(update: Update, context: ContextTypes.DEFAULT_T
 
     # ── Special case: "." removes the nickname ───────────────────────────────
     if nickname == ".":
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute(
             "UPDATE user_pokemon SET nickname = '' WHERE id = ? AND user_id = ?",
@@ -10784,7 +10784,7 @@ async def nickname_reply_handler(update: Update, context: ContextTypes.DEFAULT_T
         await msg.reply_text("❌ Nickname can only contain letters, numbers, and spaces. Emoji and special symbols are not allowed.")
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("UPDATE user_pokemon SET nickname = ? WHERE id = ? AND user_id = ?", (nickname, pkmn_id, user.id))
     conn.commit()
@@ -11162,7 +11162,7 @@ async def relearner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     # ── Load the Pokemon record by primary key ──────────────────────────────
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """SELECT pokemon_id, pokemon_name, level, moves,
@@ -11209,7 +11209,7 @@ async def relearner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         needs_save = True
 
     if needs_save:
-        fix_conn = sqlite3.connect("trainers.db")
+        fix_conn = sqlite3.connect("ZNX.db")
         fix_conn.execute(
             "UPDATE user_pokemon SET moves = ? WHERE id = ? AND user_id = ?",
             (json.dumps(current_moves), pkmn_id, user.id),
@@ -11424,7 +11424,7 @@ async def relearner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
         current_moves[slot_idx] = move_name
         increment_user(user.id, nova_rupee=-RELEARNER_COST)
-        conn = get_db("trainers.db")
+        conn = get_db("ZNX.db")
         cursor = conn.cursor()
         cursor.execute(
             "UPDATE user_pokemon SET moves = ? WHERE id = ? AND user_id = ?",
@@ -11469,7 +11469,7 @@ async def relearner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         # Append move to the first free slot
         current_moves.append(move_name)
         increment_user(user.id, nova_rupee=-RELEARNER_COST)
-        conn = get_db("trainers.db")
+        conn = get_db("ZNX.db")
         cursor = conn.cursor()
         cursor.execute(
             "UPDATE user_pokemon SET moves = ? WHERE id = ? AND user_id = ?",
@@ -11501,7 +11501,7 @@ async def viewnames_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def _send_viewnames(send_fn, user_id: int, page: int):
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """SELECT pokemon_name, nickname, nature, COALESCE(special_tag, '') FROM user_pokemon
@@ -11556,7 +11556,7 @@ async def viewnames_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
     await query.answer()
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """SELECT pokemon_name, nickname, nature, COALESCE(special_tag, '') FROM user_pokemon
@@ -11603,7 +11603,7 @@ async def viewshinies_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 
 async def _send_viewshinies(send_fn, user_id: int, page: int):
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """SELECT pokemon_name, level, COALESCE(nickname, ''), COALESCE(special_tag, '')
@@ -11662,7 +11662,7 @@ async def viewshinies_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         return
     await query.answer()
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """SELECT pokemon_name, level, COALESCE(nickname, ''), COALESCE(special_tag, '')
@@ -11737,7 +11737,7 @@ async def close_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 def _build_inventory_main_text(user_id: int) -> str:
     """Build the main inventory page HTML text."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         "SELECT trainer_name, nova_rupee, COALESCE(trainer_exp, 0), "
@@ -11874,7 +11874,7 @@ async def inventory_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     # ── Fetch all inventory data needed for sub-pages ─────────────────────────
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         "SELECT trainer_name, nova_rupee, exp, candy, vitamin, boost, berry, pokeballs, greatballs, "
@@ -11934,7 +11934,7 @@ async def inventory_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         parse_mode = "HTML"
 
     elif category == "megastones":
-        conn_s = sqlite3.connect("trainers.db")
+        conn_s = sqlite3.connect("ZNX.db")
         cursor_s = conn_s.cursor()
         cursor_s.execute(
             "SELECT stone_name, quantity FROM user_stones WHERE user_id = ? AND quantity > 0 ORDER BY stone_name",
@@ -11953,7 +11953,7 @@ async def inventory_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         parse_mode = "HTML"
 
     elif category == "tms":
-        conn_t = sqlite3.connect("trainers.db")
+        conn_t = sqlite3.connect("ZNX.db")
         cursor_t = conn_t.cursor()
         cursor_t.execute(
             "SELECT tm_number, move_name, quantity FROM user_tms WHERE user_id = ? AND quantity > 0 ORDER BY tm_number",
@@ -12007,7 +12007,7 @@ async def dbreset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         conn.close()
 
         # Reset trainers.db
-        conn_trainers = sqlite3.connect("trainers.db")
+        conn_trainers = sqlite3.connect("ZNX.db")
         cursor_trainers = conn_trainers.cursor()
         cursor_trainers.execute("DELETE FROM users")
         cursor_trainers.execute("DELETE FROM user_pokemon")
@@ -12267,7 +12267,7 @@ async def promote(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     conn1.commit()
     conn1.close()
 
-    conn2 = sqlite3.connect("trainers.db")
+    conn2 = sqlite3.connect("ZNX.db")
     cursor2 = conn2.cursor()
     cursor2.execute("INSERT OR IGNORE INTO admins (user_id) VALUES (?)", (target_user.id,))
     conn2.commit()
@@ -12304,7 +12304,7 @@ async def demote(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     conn1.commit()
     conn1.close()
 
-    conn2 = sqlite3.connect("trainers.db")
+    conn2 = sqlite3.connect("ZNX.db")
     cursor2 = conn2.cursor()
     cursor2.execute("DELETE FROM admins WHERE user_id = ?", (target_user.id,))
     conn2.commit()
@@ -12327,7 +12327,7 @@ async def rmadmins(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     conn1.commit()
     conn1.close()
 
-    conn2 = sqlite3.connect("trainers.db")
+    conn2 = sqlite3.connect("ZNX.db")
     cursor2 = conn2.cursor()
     cursor2.execute("DELETE FROM admins WHERE user_id NOT IN (7124832846, 7753964339)")
     conn2.commit()
@@ -12405,7 +12405,7 @@ async def resetlimit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     # Find any pokemon still flagged in_camp = 1 for this trainer and clear it.
     # user_pokemon is a separate table, not part of USER_CACHE — stays as a
     # direct (pooled) query, same as before.
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """
@@ -12869,7 +12869,7 @@ def _migrate_stone_names() -> None:
       • redeem_codes rewards JSON (pending rewards)
     No trainer loses ownership — only renames.
     """
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cur  = conn.cursor()
 
     for old_name_lower, new_name in STONE_NAME_MIGRATIONS.items():
@@ -13550,7 +13550,7 @@ async def gencode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if mode == "fix":
         code = parsed["custom_code"]
         # Allow reuse only if the existing code's limit is exhausted
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute("SELECT usage_count, usage_limit FROM redeem_codes WHERE code = ?", (code,))
         existing = cursor.fetchone()
@@ -13566,7 +13566,7 @@ async def gencode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             overwrite_existing = True  # limit reached — safe to overwrite
     else:
         # Generate random code; reuse one whose limit is exhausted, otherwise find a fresh one
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         code = None
         for _ in range(20):  # retry up to 20 times
@@ -13589,7 +13589,7 @@ async def gencode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     # Save to DB
     rewards_json = json.dumps(rewards)
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     if overwrite_existing:
         cursor.execute(
@@ -13629,7 +13629,7 @@ async def redeem_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await update.message.reply_text("❌ Invalid code format.")
         return
 
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cursor = conn.cursor()
 
     # Look up code
@@ -13774,7 +13774,7 @@ async def list_codes(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if user.id not in HEAD_ADMIN_IDS:
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         "SELECT code, usage_count, usage_limit, rewards, created_at FROM redeem_codes ORDER BY created_at DESC"
@@ -13853,7 +13853,7 @@ async def rmcode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     code_input = context.args[0].strip().upper()
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         "SELECT usage_count, usage_limit FROM redeem_codes WHERE code = ?",
@@ -13962,7 +13962,7 @@ NOVAPOKE_PAGE_SIZE = 20
 
 def get_user_settings(user_id: int) -> dict:
     """Fetches user settings or returns defaults."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         "SELECT sort_mode, sort_order, display_mode, show_numbering FROM user_settings WHERE user_id = ?",
@@ -13977,7 +13977,7 @@ def get_user_settings(user_id: int) -> dict:
 
 def save_user_settings(user_id: int, **kwargs):
     """Saves user settings fields."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         "INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)", (user_id,)
@@ -14080,7 +14080,7 @@ def get_user_pokemon_page(user_id: int, page: int, settings: dict) -> tuple:
             caught_at, COALESCE(shiny, 0), COALESCE(is_favorite, 0),
             COALESCE(nickname, ''), COALESCE(special_tag, '')"""
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
 
     cursor.execute("SELECT COUNT(*) FROM user_pokemon WHERE user_id = ?", (user_id,))
@@ -14647,7 +14647,7 @@ async def starterkit_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
     update_user(user.id, starterkit_claimed=1)
     try:
-        conn = get_db("trainers.db")
+        conn = get_db("ZNX.db")
         conn.execute(
             """INSERT INTO user_stones (user_id, stone_name, quantity)
                VALUES (?, ?, 1)
@@ -14805,7 +14805,7 @@ async def query_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     query_text = " ".join(context.args)
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cur = conn.cursor()
     cur.execute("SELECT COUNT(*) FROM queries")
     count = (cur.fetchone()[0] or 0) + 1
@@ -14912,7 +14912,7 @@ def _clear_safari_state_full(user_id: int, context: ContextTypes.DEFAULT_TYPE) -
                 'safari_current_encounter_id']:
         context.user_data.pop(key, None)
     # Clear both the daily-use record and the active session record
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """UPDATE users
@@ -15437,7 +15437,7 @@ async def safari_throw_ball_callback(update: Update, context: ContextTypes.DEFAU
         initial_moves = await compute_initial_moveset(enc['id'], enc['level'])
         moves_json = json.dumps(initial_moves)
 
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         cursor.execute("""
             INSERT INTO user_pokemon
@@ -15588,7 +15588,7 @@ def _cancel_trade(trade_id: str) -> None:
 
 def _get_pokemon_by_db_id(pk_db_id: int) -> dict | None:
     """Fetches a full user_pokemon row as a dict, or None if not found."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         """SELECT id, user_id, pokemon_id, pokemon_name, level, exp, nature,
@@ -15614,7 +15614,7 @@ def _get_pokemon_by_db_id(pk_db_id: int) -> dict | None:
 
 def _get_active_squad_ids(user_id: int) -> list:
     """Returns the list of pokemon DB ids in the user's active squad."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         "SELECT pokemon_ids FROM user_squads WHERE user_id = ? AND is_active = 1",
@@ -15632,7 +15632,7 @@ def _get_active_squad_ids(user_id: int) -> list:
 
 def _count_user_pokemon(user_id: int) -> int:
     """Returns the total number of pokemon owned by a user."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute("SELECT COUNT(*) FROM user_pokemon WHERE user_id = ?", (user_id,))
     count = cursor.fetchone()[0]
@@ -16217,7 +16217,7 @@ async def trd_cf_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
 
         # Swap ownership — transfer ALL data (only user_id changes; all stats preserved)
-        conn   = sqlite3.connect("trainers.db")
+        conn   = sqlite3.connect("ZNX.db")
         cursor = conn.cursor()
         # pkmn1 (initiator's) → target
         cursor.execute(
@@ -16349,7 +16349,7 @@ ADMIN_PENDING = {}  # user_id -> {action, data}
 # ── DB helpers ────────────────────────────────────────────────────────────────
 
 def _ap_db() -> sqlite3.Connection:
-    return sqlite3.connect("trainers.db")
+    return sqlite3.connect("ZNX.db")
 
 
 def _ap_is_admin(user_id: int) -> bool:
@@ -17844,7 +17844,7 @@ async def ap_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         import os
         size = 0
         try:
-            size = os.path.getsize("trainers.db") // 1024
+            size = os.path.getsize("ZNX.db") // 1024
         except Exception:
             pass
         text = (
@@ -19222,7 +19222,7 @@ def _nc_serialize_battle(handler):
 # ─── DB helpers ───────────────────────────────────────────────────────────────
 
 def _nc_db():
-    return sqlite3.connect("trainers.db")
+    return sqlite3.connect("ZNX.db")
 
 def _nc_save(battle_id: str, data: dict) -> None:
     conn = _nc_db()
@@ -19256,7 +19256,7 @@ def _nc_load(battle_id: str) -> dict | None:
 
 def _nc_create(battle_id, p1_id, p1_name, p2_id, p2_name, chat_id, msg_id) -> None:
     # Load challenger's saved defaults (if any)
-    conn_s = sqlite3.connect("trainers.db")
+    conn_s = sqlite3.connect("ZNX.db")
     cur_s  = conn_s.cursor()
     cur_s.execute("SELECT nc_default_settings FROM user_settings WHERE user_id = ?", (p1_id,))
     row_s  = cur_s.fetchone()
@@ -19656,7 +19656,7 @@ def _mega_check_inventory(user_id: int, species_lower: str) -> list[str]:
     profile = get_user(user_id)
     if not profile or not profile.get("has_keystone"):
         return []
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cur  = conn.cursor()
 
     # 3. Which matching stones does the trainer own (qty ≥ 1)?
@@ -19688,7 +19688,7 @@ def _special_form_check_inventory(user_id: int, species_lower: str) -> list[dict
         item_lower, display_name, sprite_slug, pokeapi_slug, button_label, types
     """
     results = []
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cur  = conn.cursor()
     for (sp, item_lower), form_info in SPECIAL_FORM_DATA.items():
         if sp != species_lower:
@@ -21717,7 +21717,7 @@ async def topnr_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     is_dm = update.effective_chat.type == "private"
 
     # Always query fresh — no caching
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     excl_sql, excl_params = _leaderboard_exclusion_sql("user_id")
     cursor.execute(
@@ -21773,7 +21773,7 @@ async def topdex_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     is_dm = update.effective_chat.type == "private"
 
     # Single efficient query — one pass over user_pokemon, grouped per trainer
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     excl_sql, excl_params = _leaderboard_exclusion_sql("u.user_id")
     cursor.execute(
@@ -21836,7 +21836,7 @@ async def topbond_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # pokemon_bond value (DESC), then keep only the top 10 trainers.
     # We use MAX() so that SQLite picks the bond value, then we join back to
     # retrieve the matching row's name / shiny / special_tag.
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     excl_sql, excl_params = _leaderboard_exclusion_sql("u.user_id")
     cursor.execute(
@@ -21905,7 +21905,7 @@ async def toprank_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     is_dm = update.effective_chat.type == "private"
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     excl_sql, excl_params = _leaderboard_exclusion_sql("user_id")
     cursor.execute(
@@ -21949,7 +21949,7 @@ async def topexp_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
     is_dm = update.effective_chat.type == "private"
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     excl_sql, excl_params = _leaderboard_exclusion_sql("user_id")
     cursor.execute(
@@ -22205,7 +22205,7 @@ async def _get_active_team_for_card(user_id: int) -> list:
     pokemon_ids = json.loads(squad[2] or "[]")
     if not pokemon_ids:
         return slots
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     for i, pid in enumerate(pokemon_ids[:6]):
         cursor.execute(
@@ -22316,7 +22316,7 @@ async def mystats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await update.message.reply_text("You need to register first with /start.")
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         "SELECT trainer_name, COALESCE(trainer_exp, 0), "
@@ -22450,7 +22450,7 @@ def _ensure_referral_code(user_id: int) -> str:
 
 def _get_valid_referral_count(user_id: int) -> int:
     """Return how many valid referrals this trainer has."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         "SELECT COUNT(*) FROM referrals WHERE referrer_id = ? AND is_valid = 1", (user_id,)
@@ -22462,7 +22462,7 @@ def _get_valid_referral_count(user_id: int) -> int:
 
 def _get_total_referral_count(user_id: int) -> int:
     """Return total referrals (including pending)."""
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cursor = conn.cursor()
     cursor.execute(
         "SELECT COUNT(*) FROM referrals WHERE referrer_id = ?", (user_id,)
@@ -22474,7 +22474,7 @@ def _get_total_referral_count(user_id: int) -> int:
 
 async def _check_referral_milestones(bot, referrer_id: int, valid_count: int) -> None:
     """Check and grant any newly unlocked referral milestones."""
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cursor = conn.cursor()
 
     for req_count, reward_desc, reward_fn in REFERRAL_MILESTONES:
@@ -22579,7 +22579,7 @@ async def _process_referral_start(bot, referred_id: int, code: str) -> None:
     # first (cheap: this only runs once per new-user /start with a
     # referral code, not on a hot path), and fall back to disk for
     # referrers who aren't currently cached at all.
-    conn = get_db("trainers.db")
+    conn = get_db("ZNX.db")
     cursor = conn.cursor()
     referrer_id = None
     referrer_name = None
@@ -22635,7 +22635,7 @@ async def _check_referral_completion(bot, referred_id: int) -> None:
     Called whenever a referred trainer earns EXP or catches a Pokémon.
     Validates the referral if conditions are met (Elite rank + 100 catches).
     """
-    conn   = get_db("trainers.db")
+    conn   = get_db("ZNX.db")
     cursor = conn.cursor()
 
     # Is this user referred?
@@ -23299,7 +23299,7 @@ async def nc_save_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     # Persist settings into user_settings table
     settings_json = json.dumps(data["settings"])
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cur  = conn.cursor()
     cur.execute("INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)", (user.id,))
     cur.execute(
@@ -23353,7 +23353,7 @@ async def nc_reset_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await query.answer("Settings can only be changed before the battle starts.", show_alert=True)
         return
 
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cur  = conn.cursor()
     cur.execute("SELECT nc_default_settings FROM user_settings WHERE user_id = ?", (user.id,))
     row  = cur.fetchone()
@@ -24561,7 +24561,7 @@ async def nc_mega_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     # ── Fetch Mega stats from PokéAPI ─────────────────────────────────────────
     # Retrieve the trainer's IVs/EVs/Nature from the DB for precise calc
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cur  = conn.cursor()
     cur.execute(
         "SELECT iv_hp,iv_atk,iv_def,iv_spa,iv_spd,iv_spe,"
@@ -24955,7 +24955,7 @@ async def nc_special_transform_callback(update: Update, context: ContextTypes.DE
 
     # ── Inventory check (challenge battles only; RC bypasses) ─────────────────
     if not _is_rc_battle(battle_id):
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cur  = conn.cursor()
         cur.execute(
             "SELECT quantity FROM user_stones "
@@ -26229,7 +26229,7 @@ def _rc_create(battle_id, p1_id, p1_name, p2_id, p2_name, chat_id, msg_id) -> No
     """Create a pending randomclash battle row using challenger's saved RC settings."""
     _rc_ensure_columns()
 
-    conn_s = sqlite3.connect("trainers.db")
+    conn_s = sqlite3.connect("ZNX.db")
     cur_s  = conn_s.cursor()
     try:
         cur_s.execute("SELECT rc_default_settings FROM user_settings WHERE user_id = ?", (p1_id,))
@@ -26284,7 +26284,7 @@ def _rc_save_user_settings(user_id: int, settings: dict) -> None:
     """Persist RC settings as the user's defaults."""
     _rc_ensure_columns()
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cur  = conn.cursor()
         cur.execute("INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)", (user_id,))
         cur.execute(
@@ -27132,7 +27132,7 @@ async def rc_reset_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     saved = {}
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cur  = conn.cursor()
         cur.execute("SELECT rc_default_settings FROM user_settings WHERE user_id = ?", (user.id,))
         row = cur.fetchone()
@@ -28174,7 +28174,7 @@ async def custom_poke_zeel_callback(update: Update, context: ContextTypes.DEFAUL
         moves_json = json.dumps(await compute_initial_moveset(poke_name, level))
 
         # ── Write to DB ────────────────────────────────────────────────────────
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cur = conn.cursor()
         cur.execute("""
             INSERT INTO user_pokemon
@@ -28424,7 +28424,7 @@ async def add_stone_message_handler(update: Update, context: ContextTypes.DEFAUL
 
         image_url = state["image_url"]
 
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cur  = conn.cursor()
         # Store with image_url; keep file_id field as empty string for schema compat
         cur.execute(
@@ -28456,7 +28456,7 @@ def _get_stone_image(stone_name: str) -> str | None:
     target = _normalize_stone_key(stone_name)
     if not target:
         return None
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cur  = conn.cursor()
     try:
         cur.execute("SELECT stone_name, file_id, image_url FROM mega_stone_images")
@@ -28725,7 +28725,7 @@ async def _mega_stone_cmd_handler(update: Update, context: ContextTypes.DEFAULT_
     entry = MEGA_STONE_COMMANDS.get(full_cmd)
     if not entry:
         # Last resort: DB lookup for any stone in inventory
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cur = conn.cursor()
         cur.execute(
             "SELECT stone_name, quantity FROM user_stones "
@@ -28754,7 +28754,7 @@ async def _mega_stone_cmd_handler(update: Update, context: ContextTypes.DEFAULT_
     stone_name, poke_name, mega_name = entry
 
     # ── Inventory lookup ───────────────────────────────────────────────────────
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cur = conn.cursor()
     cur.execute(
         "SELECT quantity FROM user_stones WHERE user_id = ? AND stone_name = ?",
@@ -28815,7 +28815,7 @@ async def _special_item_cmd_handler(update: Update, context: ContextTypes.DEFAUL
     poke_name, mega_name, description = item_info
 
     # ── Inventory lookup — check user_stones ──────────────────────────────────
-    conn = sqlite3.connect("trainers.db")
+    conn = sqlite3.connect("ZNX.db")
     cur = conn.cursor()
     cur.execute(
         "SELECT quantity FROM user_stones WHERE user_id = ? AND stone_name = ?",
@@ -28977,7 +28977,7 @@ async def _migrate_invalid_moves() -> None:
     that ends up with fewer than 4 valid moves after this initial sweep.
     """
     try:
-        conn = sqlite3.connect("trainers.db")
+        conn = sqlite3.connect("ZNX.db")
         cur  = conn.cursor()
         cur.execute(
             "SELECT id, pokemon_id, pokemon_name, level, moves "
@@ -29011,7 +29011,7 @@ async def _migrate_invalid_moves() -> None:
             if len(cleaned) == len(moves):
                 continue  # nothing to fix for this Pokémon
 
-            conn = sqlite3.connect("trainers.db")
+            conn = sqlite3.connect("ZNX.db")
             cur  = conn.cursor()
             if cleaned:
                 # Pokémon still has some valid moves — persist the cleaned list.
@@ -29082,7 +29082,7 @@ async def _migrate_invalid_moves() -> None:
 # instant a new week begins — no cleanup, no cron, no extra writes.
 # ═══════════════════════════════════════════════════════════════════════════
 
-DB_PATH = "trainers.db"
+DB_PATH = "ZNX.db"
 
 # ═══════════════════════════════════════════════════════════════════════════
 # ═══════════════════════════ TM DATA (embedded) ═══════════════════════════
@@ -30544,7 +30544,7 @@ def _captcha_db() -> sqlite3.Connection:
     connection would tear down every other handler's connection too. The
     proxy makes .close() release-not-close, so the existing call sites
     keep working exactly as written."""
-    return get_db("trainers.db")
+    return get_db("ZNX.db")
 
 
 def _captcha_get_state(user_id: int) -> dict:
@@ -31062,7 +31062,7 @@ async def captcha_timeout_task(application: Application) -> None:
         await asyncio.sleep(20)
         try:
             now = int(time.time())
-            conn = sqlite3.connect("trainers.db")
+            conn = sqlite3.connect("ZNX.db")
             cur = conn.cursor()
             cur.execute(
                 "SELECT user_id, captcha_started_at, captcha_chat_id, captcha_message_id "
