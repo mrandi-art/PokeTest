@@ -7507,8 +7507,9 @@ async def _hunt_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     if sprite_url:
         caught_indicator = " ☆" if has_caught_species(user.id, pokemon_name) else ""
-        display = display_name_with_shiny(pokemon_name, is_shiny)
-        caption = f"A wild {display} (Lv. {level}) has appeared!{caught_indicator}"
+        pretty_name = pokemon_name.replace('-', ' ').title()
+        display = display_name_with_shiny(pretty_name, is_shiny)
+        caption = f"A wild <b>{display}</b> (Lv. {level}) has appeared!{caught_indicator}"
         
         # ── Battle UID: each new spawn gets a fresh UID so all previous
         #    hunt messages are automatically invalidated on the next /hunt ──
@@ -7530,6 +7531,7 @@ async def _hunt_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             chat_id=update.message.chat_id,
             photo=sprite_url,
             caption=caption,
+            parse_mode="HTML",
             reply_markup=reply_markup
         )
         # Track the latest spawn message ID and shiny state
@@ -8800,7 +8802,11 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         conn.close()
 
         caught_display = display_name_with_shiny(w['name'], wild_is_shiny)
-        success_text = f"{anim_text}\n\n🎉 Gotcha!\n<b>{caught_display}</b> was caught!"
+        success_text = (
+            f"{anim_text}\n\n🎉 Gotcha!\n"
+            f"<b>{caught_display}</b> was caught!\n"
+            f"<i><b>{caught_display}</b> has been registered to your PokéDex.</i>"
+        )
         kbd = [
             [InlineKeyboardButton("View Stats", callback_data=f"stats_view_{new_pkmn_id}"),
              InlineKeyboardButton("Release", callback_data=f"release_ask_{new_pkmn_id}")]
@@ -9295,7 +9301,11 @@ async def master_ball_yes_callback(update: Update, context: ContextTypes.DEFAULT
     anim_text = f"You threw a Master Ball!\n⭐⭐⭐"
 
     caught_display = display_name_with_shiny(w['name'], wild_is_shiny)
-    success_text = f"{anim_text}\n\n🎉 Gotcha!\n<b>{caught_display}</b> was caught!"
+    success_text = (
+        f"{anim_text}\n\n🎉 Gotcha!\n"
+        f"<b>{caught_display}</b> was caught!\n"
+        f"<i><b>{caught_display}</b> has been registered to your PokéDex.</i>"
+    )
     kbd = [
         [InlineKeyboardButton("View Stats", callback_data=f"stats_view_{new_pkmn_id}"),
          InlineKeyboardButton("Release", callback_data=f"release_ask_{new_pkmn_id}")]
@@ -10322,18 +10332,24 @@ def format_stats_ivsevs(p_data):
     evs = p_data["evs"]
     tot_iv = sum(ivs.values())
     tot_ev = sum(evs.values())
-    return (
-        f"<b>Score</b>         IV | EV\n"
-        f"───────────────────\n"
-        f"<b>HP</b>         {ivs['hp']:>2} | {evs['hp']}\n"
-        f"<b>Attack</b>    {ivs['attack']:>2} | {evs['attack']}\n"
-        f"<b>Defense</b>   {ivs['defense']:>2} | {evs['defense']}\n"
-        f"<b>Sp. Atk</b>   {ivs['special-attack']:>2} | {evs['special-attack']}\n"
-        f"<b>Sp. Def</b>   {ivs['special-defense']:>2} | {evs['special-defense']}\n"
-        f"<b>Speed</b>     {ivs['speed']:>2} | {evs['speed']}\n"
-        f"───────────────────\n"
-        f"<b>Total</b>   IV {tot_iv:>3} | EV {tot_ev}"
-    )
+    divider = "—" * 24
+
+    def row(label, iv, ev):
+        return f"{label:<13}{iv:>3} |{ev:>4}"
+
+    body = "\n".join([
+        row("Points", "IV", "EV"),
+        divider,
+        row("HP", ivs['hp'], evs['hp']),
+        row("Attack", ivs['attack'], evs['attack']),
+        row("Defense", ivs['defense'], evs['defense']),
+        row("Sp. Atk", ivs['special-attack'], evs['special-attack']),
+        row("Sp. Def", ivs['special-defense'], evs['special-defense']),
+        row("Speed", ivs['speed'], evs['speed']),
+        divider,
+        row("Total", tot_iv, tot_ev),
+    ])
+    return f"<code>{body}</code>"
 def format_stats_stats(p_data):
     """STATS PAGE — page 3 of the 4-page /stats UI."""
     n = NATURES.get(p_data["nature"], {"boost": "none", "nerf": "none"})
@@ -15171,7 +15187,8 @@ async def _safari_hunt_encounter(user_id: int, region: str,
     context.user_data['safari_current_encounter_id'] = encounter_id
 
     caught_indicator = " ☆" if has_caught_species(user_id, pokemon_name) else ""
-    display = display_name_with_shiny(pokemon_name, is_shiny)
+    pretty_name = pokemon_name.replace('-', ' ').title()
+    display = display_name_with_shiny(pretty_name, is_shiny)
     caption = (
         f"A wild <b>{display}</b> (Lv. {level}) has appeared!{caught_indicator}\n\n"
         f"/hunt limit: <b>{hunt_count + 1}/{SAFARI_HUNT_LIMIT}</b>\n"
@@ -15448,7 +15465,11 @@ async def safari_throw_ball_callback(update: Update, context: ContextTypes.DEFAU
 
         caught_display = display_name_with_shiny(enc['name'], safari_is_shiny)
         await query.edit_message_caption(
-            caption=f"{anim_text}\n\n🎉 Gotcha!\n<b>{caught_display}</b> was caught!",
+            caption=(
+                f"{anim_text}\n\n🎉 Gotcha!\n"
+                f"<b>{caught_display}</b> was caught!\n"
+                f"<i><b>{caught_display}</b> has been registered to your PokéDex.</i>"
+            ),
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(kbd)
         )
