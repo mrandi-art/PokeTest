@@ -8527,6 +8527,78 @@ async def bswitch_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     await _do_battle_switch(query, context, pkmn_db_id, wild_attacks=not is_forced_faint)
 
+def calculate_catch_result(max_hp: int, cur_hp: int, species_catch_rate: int, ball_multiplier: float, status_multiplier: float = 1.0):
+    """Runs the official Generation III+ capture algorithm.
+
+    a = floor(((3*MaxHP - 2*CurrentHP) / (3*MaxHP)) * SpeciesCatchRate * BallMultiplier * StatusMultiplier)
+
+    If a >= 255 the Pokémon is caught immediately (all 4 shake checks are
+    treated as automatic successes). Otherwise:
+
+    b = floor(65535 * (a / 255) ** 0.25)
+
+    Four consecutive shake checks are performed. Each check draws a fresh
+    random integer in [0, 65535]; if it is less than b the shake succeeds,
+    otherwise the Pokémon breaks free immediately. All four checks must
+    succeed for the catch to land.
+
+    Returns (caught: bool, shakes: int, a: int) where `shakes` is the number
+    of shake checks that actually succeeded (0-4), used to drive the
+    progressive animation.
+    """
+    if max_hp <= 0:
+        max_hp = 1
+    cur_hp = max(0, min(cur_hp, max_hp))
+    species_catch_rate = max(0, species_catch_rate)
+
+    a = math.floor(
+        ((3 * max_hp - 2 * cur_hp) / (3 * max_hp)) * species_catch_rate * ball_multiplier * status_multiplier
+    )
+    a = max(0, a)
+
+    if a >= 255:
+        # Guaranteed catch — every shake check is an automatic success.
+        return True, 4, a
+
+    b = math.floor(65535 * math.sqrt(math.sqrt(a / 255)))
+
+    shakes = 0
+    for _ in range(4):
+        if random.randint(0, 65535) < b:
+            shakes += 1
+        else:
+            break  # failed shake check — the Pokémon breaks free immediately
+
+    caught = (shakes == 4)
+    return caught, shakes, a
+
+
+async def _play_shake_animation(query, header_text: str, shakes: int) -> str:
+    """Progressively reveals ⭐ shake lines, one real successful shake at a time.
+
+    Games only ever show a maximum of 3 visible shakes (the 4th check is the
+    silent "lock-in" check), so the display is capped at 3 lines even on a
+    guaranteed catch. Every line shown corresponds to an actual successful
+    shake check — nothing is pre-rendered or faked.
+
+    Returns the final text left on the message so the caller can append the
+    outcome (Gotcha! / broke free) beneath it.
+    """
+    displayed_shakes = max(0, min(shakes, 3))
+    text = header_text
+    await query.edit_message_text(text)
+
+    star_lines = []
+    for i in range(1, displayed_shakes + 1):
+        await asyncio.sleep(1.2)
+        star_lines.append("⭐" * i)
+        text = header_text + "\n\n" + "\n".join(star_lines)
+        await query.edit_message_text(text)
+
+    await asyncio.sleep(1.2)
+    return text
+
+
 async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handles throwing a pokeball with real catch mechanics and animations."""
     query = update.callback_query
@@ -8684,36 +8756,23 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     # ── end flee mechanic ─────────────────────────────────────────────────────
 
-    await query.edit_message_text(f"You threw a {ball_name}!")
-
     max_hp = state["wild_info"]["max_hp"]
     cur_hp = state["wild_hp"]
-    catch_rate = max(0, state["wild_info"].get("catch_rate", 45) + heavy_modifier)
+    # SpeciesCatchRate comes from the cached PokéAPI species data (see
+    # get_pokemon_battle_info -> "catch_rate"); Heavy Ball applies its flat
+    # modifier directly to the species rate before the formula runs.
+    species_catch_rate = max(0, state["wild_info"].get("catch_rate", 45) + heavy_modifier)
+    # No status conditions exist yet, so StatusMultiplier is always 1.0x.
+    status_multiplier = 1.0
 
-    a = math.floor(((3 * max_hp - 2 * cur_hp) / (3 * max_hp)) * catch_rate * bonus)
-    
-    caught = False
-    shakes = 0
-    if a >= 255:
-        caught = True
-        shakes = 3
-    else:
-        b = 65536 / (max(255 / max(a, 1), 1) ** 0.1875)
-        for _ in range(4):
-            if random.randint(0, 65535) < b:
-                shakes += 1
-            else:
-                break
-        caught = (shakes == 4)
+    caught, shakes, a = calculate_catch_result(max_hp, cur_hp, species_catch_rate, bonus, status_multiplier)
+    logger.info(
+        "[throw_ball] species=%s catch_rate=%s ball=%s(%.2fx) hp=%s/%s -> a=%s shakes=%s caught=%s",
+        state["wild_info"].get("name"), species_catch_rate, ball_name, bonus, cur_hp, max_hp, a, shakes, caught,
+    )
 
-    # Animation
-    anim_text = f"You threw a {ball_name}!\n"
-    for i in range(min(shakes, 3)):
-        await asyncio.sleep(1.2)
-        anim_text += "★ "
-        await query.edit_message_text(anim_text)
-
-    await asyncio.sleep(1.2)
+    # Animation — every ⭐ line corresponds to a real successful shake check.
+    anim_text = await _play_shake_animation(query, f"You threw a {ball_name}!", shakes)
 
     if caught:
         w = state["wild_info"]
@@ -8733,7 +8792,7 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         conn.close()
 
         caught_display = display_name_with_shiny(w['name'], wild_is_shiny)
-        success_text = f"{anim_text}\nGotcha! {caught_display} was caught!"
+        success_text = f"{anim_text}\n\n🎉 Gotcha!\n{caught_display} was caught!"
         kbd = [
             [InlineKeyboardButton("View Stats", callback_data=f"stats_view_{new_pkmn_id}"),
              InlineKeyboardButton("Release", callback_data=f"release_ask_{new_pkmn_id}")]
@@ -8744,7 +8803,7 @@ async def throw_ball_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         # ── Referral completion check (async, non-blocking) ───────────────────
         asyncio.create_task(_check_referral_completion(context.bot, user.id))
     else:
-        fail_text = f"{anim_text}\nOh no! The Pokémon broke free!"
+        fail_text = f"{anim_text}\n\nThe Pokémon broke free!"
 
         # ── 1/100 flee reward event ───────────────────────────────────────────
         _SPECIAL_BALL_REWARD_POOL = [
@@ -9222,17 +9281,12 @@ async def master_ball_yes_callback(update: Update, context: ContextTypes.DEFAULT
     new_pkmn_id = cursor.lastrowid
     conn.commit()
 
-    # Animated star sequence — Master Ball always scores 3 shakes
-    anim_text = "You threw a Master Ball!\n"
-    await query.edit_message_text(anim_text)
-    for star_line in ["★", "★★", "★★★"]:
-        await asyncio.sleep(1.2)
-        await query.edit_message_text(f"You threw a Master Ball!\n{star_line}")
-
-    await asyncio.sleep(1.2)
+    # A Master Ball's catch rate is effectively infinite, so all 4 shake
+    # checks are automatic successes — still rendered as a real animation.
+    anim_text = await _play_shake_animation(query, "You threw a Master Ball!", 4)
 
     caught_display = display_name_with_shiny(w['name'], wild_is_shiny)
-    success_text = f"You threw a Master Ball!\n★★★\n\nGotcha!\n\n{caught_display} was caught!"
+    success_text = f"{anim_text}\n\n🎉 Gotcha!\n{caught_display} was caught!"
     kbd = [
         [InlineKeyboardButton("View Stats", callback_data=f"stats_view_{new_pkmn_id}"),
          InlineKeyboardButton("Release", callback_data=f"release_ask_{new_pkmn_id}")]
