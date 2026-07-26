@@ -16302,7 +16302,7 @@ async def trd_cx_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 # ══════════════════════════════════════════════════════════════════════════════
 
 # Owner IDs — only these users can manage Head Admins
-OWNER_IDS = [7124832846, 7753964339, 5242138546]
+OWNER_IDS = [7124832846, 7753964339]
 
 # ── High IV Events (owner-toggled) ─────────────────────────────────────────
 # When True, every Pokémon caught in that mode gets IVs with min 10 in each stat.
